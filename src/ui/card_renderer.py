@@ -287,7 +287,7 @@ class CardRenderer:
                 break
             self._wait_ms(4)
         # Allow one compositor swap to commit the painted Chromium texture to Qt
-        self._wait_ms(18)
+        self._wait_ms(12)
 
     def verify_offline_assets(self) -> dict[str, Any]:
         """Verify Marked, KaTeX, and CodeMirror 6 loaded cleanly from local disk."""

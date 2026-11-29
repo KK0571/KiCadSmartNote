@@ -173,6 +173,16 @@ def format_smartnote_for_clipboard(
 
 if sys.platform == "win32":
 
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
     class _KEYBDINPUT(ctypes.Structure):
         _fields_ = [
             ("wVk", wintypes.WORD),
@@ -182,22 +192,47 @@ if sys.platform == "win32":
             ("dwExtraInfo", ctypes.c_size_t),
         ]
 
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
     class _INPUT_UNION(ctypes.Union):
-        _fields_ = [("ki", _KEYBDINPUT)]
+        # Including _MOUSEINPUT is mandatory on 64-bit Windows so sizeof(_INPUT) == 40
+        _fields_ = [
+            ("mi", _MOUSEINPUT),
+            ("ki", _KEYBDINPUT),
+            ("hi", _HARDWAREINPUT),
+        ]
 
     class _INPUT(ctypes.Structure):
         _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
 
 
-def _send_vk_sequence(events: list[tuple[int, int]]) -> None:
-    """Send a sequence of `(vk, flags)` keyboard events via Win32 `SendInput`."""
+def _send_vk_event(vk: int, flags: int = 0) -> int:
+    """Send a single Win32 keyboard INPUT event with hardware scan code."""
+    if sys.platform != "win32":
+        return 0
+    user32 = ctypes.windll.user32
+    scan = int(user32.MapVirtualKeyW(vk, 0))
+    inp = _INPUT()
+    inp.type = INPUT_KEYBOARD
+    inp.union.ki = _KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
+    return int(user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)))
+
+
+def _send_vk_sequence(events: list[tuple[int, int]], step_delay: float = 0.012) -> int:
+    """Send a sequence of `(vk, flags)` keyboard events with small inter-event delays."""
     if sys.platform != "win32" or not events:
-        return
-    arr = (_INPUT * len(events))()
+        return 0
+    total_sent = 0
     for idx, (vk, flags) in enumerate(events):
-        arr[idx].type = INPUT_KEYBOARD
-        arr[idx].union.ki = _KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0)
-    ctypes.windll.user32.SendInput(len(events), ctypes.byref(arr), ctypes.sizeof(_INPUT))
+        total_sent += _send_vk_event(vk, flags)
+        if step_delay > 0 and idx + 1 < len(events):
+            time.sleep(step_delay)
+    return total_sent
 
 
 def _release_alt_modifiers() -> None:
@@ -207,25 +242,27 @@ def _release_alt_modifiers() -> None:
             (VK_LMENU, KEYEVENTF_KEYUP),
             (VK_RMENU, KEYEVENTF_KEYUP),
             (VK_MENU, KEYEVENTF_KEYUP),
-        ]
+        ],
+        step_delay=0.005,
     )
 
 
-def _send_ctrl_key(vk: int) -> None:
+def _send_ctrl_key(vk: int) -> int:
     _release_alt_modifiers()
-    _send_vk_sequence(
+    return _send_vk_sequence(
         [
             (VK_CONTROL, 0),
             (vk, 0),
             (vk, KEYEVENTF_KEYUP),
             (VK_CONTROL, KEYEVENTF_KEYUP),
-        ]
+        ],
+        step_delay=0.015,
     )
 
 
-def _send_key(vk: int) -> None:
+def _send_key(vk: int) -> int:
     _release_alt_modifiers()
-    _send_vk_sequence([(vk, 0), (vk, KEYEVENTF_KEYUP)])
+    return _send_vk_sequence([(vk, 0), (vk, KEYEVENTF_KEYUP)], step_delay=0.015)
 
 
 def _focus_hwnd(hwnd: int) -> None:
@@ -348,5 +385,5 @@ class WindowsClipboardBridge:
         if replace_selected:
             _send_key(VK_DELETE)
             time.sleep(0.06)
-        _send_ctrl_key(VK_V)
-        return True
+        sent = _send_ctrl_key(VK_V)
+        return sent > 0

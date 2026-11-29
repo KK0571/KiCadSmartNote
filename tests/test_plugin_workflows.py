@@ -117,15 +117,24 @@ class TestSchematicTitleDiscovery:
         )
         assert r1 == sch_file.resolve()
 
-        # Chinese title with unsaved '*' marker
+        # Chinese title with unsaved '*' marker and [project] suffix (real KiCad 9.0.7 format)
         r2 = resolve_schematic_from_kicad_title(
-            "*rectifier — 原理图编辑器", kicad_config_dirs=[cfg_dir]
+            "*rectifier [rectifier] — 原理图编辑器", kicad_config_dirs=[cfg_dir]
         )
         assert r2 == sch_file.resolve()
 
         # Direct full path inside title
         r3 = resolve_schematic_from_kicad_title(f"{sch_file} - Schematic Editor")
         assert r3 == sch_file.resolve()
+
+    def test_win64_sendinput_struct_size_is_40_bytes(self) -> None:
+        if sys.platform != "win32":
+            pytest.skip("Windows-only SendInput struct check")
+        import ctypes
+        from kicad_bridge.clipboard_bridge import _INPUT
+
+        expected = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+        assert ctypes.sizeof(_INPUT) == expected
 
 
 class TestDockedMenuBarAndInstaller:

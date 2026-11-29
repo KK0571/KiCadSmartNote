@@ -248,9 +248,11 @@ def resolve_schematic_from_kicad_title(
         if p.is_file():
             return p.resolve()
 
-    # Extract project/sheet stem before " — " or " - " (e.g. "rectifier — Schematic Editor")
+    # Extract project/sheet stem before " — " or " - "
+    # Handles KiCad 9 titles like "*rectifier [rectifier] — 原理图编辑器" or "rectifier — Schematic Editor"
     stem = re.split(r"\s+[—\-]\s+", title.strip(), maxsplit=1)[0].strip()
     stem = stem.lstrip("*").strip()
+    stem = re.sub(r"\s*\[[^\]]*\]\s*$", "", stem).strip()
     if stem.lower().endswith(".kicad_sch"):
         stem = stem[: -len(".kicad_sch")]
     if not stem:
