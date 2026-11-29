@@ -12,6 +12,7 @@ Core guarantees:
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,12 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from engine.evaluator import ComponentInfo, render_template
+from kicad_bridge.markdown_sync import (
+    SMARTNOTES_DIR_NAME,
+    MarkdownSyncResult,
+    smartnotes_dir_for,
+    sync_markdown_to_schematic,
+)
 from kicad_bridge.sexpr_parser import SchematicDocument, SmartNoteImage
 
 
@@ -141,17 +148,38 @@ def recalculate_schematic(
     return summary
 
 
-class _KiCadSchEventHandler(FileSystemEventHandler):
-    """Watchdog handler forwarding `.kicad_sch` modifications/renames to a callback."""
+def _norm_dir(path: Path) -> str:
+    return os.path.normcase(str(path.resolve()))
 
-    def __init__(self, on_sch_event: Callable[[Path], None]) -> None:
+
+class _KiCadProjectEventHandler(FileSystemEventHandler):
+    """Watchdog handler forwarding `.kicad_sch` and `smartnotes/*.md` saves."""
+
+    def __init__(
+        self,
+        project_dir: Path,
+        on_sch_event: Callable[[Path], None],
+        on_md_event: Callable[[Path], None],
+    ) -> None:
         super().__init__()
+        self._project_dir_key = _norm_dir(project_dir)
+        self._smartnotes_dir_key = _norm_dir(project_dir / SMARTNOTES_DIR_NAME)
         self._on_sch_event = on_sch_event
+        self._on_md_event = on_md_event
 
     def _maybe_dispatch(self, raw_path: str | bytes) -> None:
         p = Path(raw_path.decode("utf-8", errors="ignore") if isinstance(raw_path, bytes) else raw_path)
-        if p.suffix.lower() == ".kicad_sch":
+        suffix = p.suffix.lower()
+        if suffix not in {".kicad_sch", ".md"}:
+            return
+        try:
+            parent_key = _norm_dir(p.parent)
+        except OSError:
+            return
+        if suffix == ".kicad_sch" and parent_key == self._project_dir_key:
             self._on_sch_event(p)
+        elif suffix == ".md" and parent_key == self._smartnotes_dir_key:
+            self._on_md_event(p)
 
     def on_modified(self, event: FileSystemEvent) -> None:
         if not event.is_directory:
@@ -167,10 +195,12 @@ class _KiCadSchEventHandler(FileSystemEventHandler):
 
 
 class SchematicWatcher(QObject):
-    """Debounced Qt-integrated file watcher that auto-recalculates SmartNotes on KiCad save."""
+    """Debounced Qt-integrated file watcher for `.kicad_sch` and `smartnotes/*.md` sync."""
 
     _rawFileChanged = Signal(str)
+    _rawMdChanged = Signal(str)
     recalculated = Signal(object)  # Emits RecalcSummary
+    markdownSynced = Signal(object)  # Emits MarkdownSyncResult
     errorOccurred = Signal(str)
 
     def __init__(
@@ -189,6 +219,8 @@ class SchematicWatcher(QObject):
         self._observer: Observer | None = None
         self._last_written_hash: str | None = None
         self._suppress_until: float = 0.0
+        self._last_md_hashes: dict[str, str] = {}
+        self._pending_md_paths: set[Path] = set()
         self._running: bool = False
 
         self._debounce_timer = QTimer(self)
@@ -196,9 +228,18 @@ class SchematicWatcher(QObject):
         self._debounce_timer.timeout.connect(self._on_debounced_save)
         self._rawFileChanged.connect(self._schedule_debounce)
 
+        self._md_debounce_timer = QTimer(self)
+        self._md_debounce_timer.setSingleShot(True)
+        self._md_debounce_timer.timeout.connect(self._on_debounced_md_save)
+        self._rawMdChanged.connect(self._schedule_md_debounce)
+
     @property
     def schematic_path(self) -> Path:
         return self._schematic_path
+
+    @property
+    def smartnotes_dir(self) -> Path:
+        return smartnotes_dir_for(self._schematic_path)
 
     @property
     def is_running(self) -> bool:
@@ -210,17 +251,28 @@ class SchematicWatcher(QObject):
             self.stop()
         self._schematic_path = Path(schematic_path).resolve()
         self._last_written_hash = None
+        self._last_md_hashes.clear()
+        self._pending_md_paths.clear()
         if was_running:
             self.start()
 
     def mark_self_write(self, cooldown_sec: float = 1.0) -> None:
-        """Record the file hash we just wrote so our own save never triggers a recalc loop."""
+        """Record the `.kicad_sch` hash we just wrote so our own save never triggers a recalc loop."""
         try:
             if self._schematic_path.is_file():
                 self._last_written_hash = _sha256_file(self._schematic_path)
         except OSError:
             pass
         self._suppress_until = time.monotonic() + cooldown_sec
+
+    def mark_md_self_write(self, md_path: Path | str) -> None:
+        """Record the `.md` file hash we just exported so it never triggers reverse-sync echo."""
+        p = Path(md_path).resolve()
+        try:
+            if p.is_file():
+                self._last_md_hashes[os.path.normcase(str(p))] = _sha256_file(p)
+        except OSError:
+            pass
 
     def start(self) -> None:
         if self._running:
@@ -229,15 +281,21 @@ class SchematicWatcher(QObject):
         if not watch_dir.is_dir():
             raise FileNotFoundError(f"Schematic directory not found: {watch_dir}")
 
-        handler = _KiCadSchEventHandler(self._on_watchdog_thread_event)
+        handler = _KiCadProjectEventHandler(
+            watch_dir,
+            self._on_watchdog_thread_event,
+            self._on_watchdog_md_event,
+        )
         observer = Observer(timeout=0.05)
-        observer.schedule(handler, str(watch_dir), recursive=False)
+        observer.schedule(handler, str(watch_dir), recursive=True)
         observer.start()
         self._observer = observer
         self._running = True
 
     def stop(self) -> None:
         self._debounce_timer.stop()
+        self._md_debounce_timer.stop()
+        self._pending_md_paths.clear()
         if self._observer is not None:
             self._observer.stop()
             self._observer.join(timeout=2.0)
@@ -248,8 +306,15 @@ class SchematicWatcher(QObject):
         # Watch any `.kicad_sch` in the project folder (root schematic or hierarchical sub-sheets!)
         self._rawFileChanged.emit(str(changed_path))
 
+    def _on_watchdog_md_event(self, changed_md: Path) -> None:
+        self._rawMdChanged.emit(str(changed_md))
+
     def _schedule_debounce(self, _changed_path_str: str) -> None:
         self._debounce_timer.start(self._debounce_ms)
+
+    def _schedule_md_debounce(self, changed_md_str: str) -> None:
+        self._pending_md_paths.add(Path(changed_md_str).resolve())
+        self._md_debounce_timer.start(self._debounce_ms)
 
     def _on_debounced_save(self) -> None:
         if not self._schematic_path.is_file():
@@ -267,6 +332,45 @@ class SchematicWatcher(QObject):
             return
 
         self.trigger_recalc(force=False)
+
+    def _on_debounced_md_save(self) -> None:
+        pending = sorted(self._pending_md_paths)
+        self._pending_md_paths.clear()
+        for md_path in pending:
+            if not md_path.is_file():
+                continue
+            key = os.path.normcase(str(md_path))
+            try:
+                current_hash = _sha256_file(md_path)
+            except OSError:
+                continue
+            if self._last_md_hashes.get(key) == current_hash:
+                continue
+            self._last_md_hashes[key] = current_hash
+            self.trigger_markdown_sync(md_path)
+
+    def trigger_markdown_sync(
+        self,
+        md_path: Path | str,
+        *,
+        force: bool = False,
+    ) -> MarkdownSyncResult | None:
+        """Reverse-sync an edited `.md` file back into the schematic and suppress self-write echo."""
+        try:
+            result = sync_markdown_to_schematic(
+                md_path,
+                self._schematic_path,
+                self._renderer,
+                force=force,
+            )
+            if result.wrote_schematic:
+                self.mark_self_write(cooldown_sec=1.5)
+            if result.updated:
+                self.markdownSynced.emit(result)
+            return result
+        except Exception as exc:
+            self.errorOccurred.emit(f"Markdown 同步失败 ({Path(md_path).name}): {exc}")
+            return None
 
     def trigger_recalc(self, *, force: bool = False) -> RecalcSummary | None:
         """Run a recalculation pass on the GUI thread and suppress self-write echo."""

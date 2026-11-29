@@ -396,6 +396,7 @@ class TestUpdateAndPasteSync:
         companion._renderer = _FakeRenderer()  # type: ignore[assignment]
         companion._watcher = None
         companion._last_rendered_paste = None
+        companion._pending_md_overrides = {}
         companion._ensure_schematic_bound = lambda: True  # type: ignore[method-assign]
         companion._active_kicad_hwnd = lambda: 99999  # type: ignore[method-assign]
         notifications: list[tuple[str, str]] = []

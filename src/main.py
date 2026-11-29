@@ -23,6 +23,7 @@ import argparse
 import ctypes
 import ctypes.wintypes as wintypes
 import logging
+import os
 import sys
 import time
 import traceback
@@ -84,6 +85,12 @@ from kicad_bridge.file_watcher import (  # noqa: E402
     RecalcSummary,
     SchematicWatcher,
     recalculate_schematic,
+)
+from kicad_bridge.markdown_sync import (  # noqa: E402
+    MarkdownSyncResult,
+    export_schematic_notes_to_markdown,
+    smartnotes_dir_for,
+    write_note_markdown,
 )
 from kicad_bridge.sexpr_parser import SchematicDocument  # noqa: E402
 from ui.card_renderer import CardRenderer  # noqa: E402
@@ -261,6 +268,7 @@ class SmartNoteCompanion(QObject):
         self._edit_replace_selected: bool = False
         self._edit_is_new_paste: bool = False
         self._last_rendered_paste: dict[str, object] | None = None
+        self._pending_md_overrides: dict[str, MarkdownSyncResult] = {}
 
         self._renderer = CardRenderer(dpr=4.0)
         self._renderer.render(
@@ -344,6 +352,7 @@ class SmartNoteCompanion(QObject):
         bar.updateSelectedRequested.connect(self.update_selected_note)
         bar.updateAllRequested.connect(lambda: self.recalc_now(force=True))
         bar.pasteLatestRequested.connect(self.paste_latest_note)
+        bar.openNotesDirRequested.connect(self.open_smartnotes_dir)
         bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
         bar.watchToggled.connect(self._on_watch_toggled)
         bar.quitRequested.connect(self.shutdown)
@@ -386,6 +395,10 @@ class SmartNoteCompanion(QObject):
         act_paste = QAction("📋 粘贴最新卡片到画布 (Ctrl+V)", menu)
         act_paste.triggered.connect(self.paste_latest_note)
         menu.addAction(act_paste)
+
+        act_notes_dir = QAction("📝 打开 Markdown 源码目录 (smartnotes)", menu)
+        act_notes_dir.triggered.connect(self.open_smartnotes_dir)
+        menu.addAction(act_notes_dir)
 
         menu.addSeparator()
         self._act_dock = QAction("显示 KiCad 顶部吸附菜单条", menu)
@@ -442,10 +455,14 @@ class SmartNoteCompanion(QObject):
         if self._watcher is None:
             self._watcher = SchematicWatcher(resolved, self._renderer, parent=self)
             self._watcher.recalculated.connect(self._on_watcher_recalculated)
+            self._watcher.markdownSynced.connect(self._on_markdown_synced)
             self._watcher.errorOccurred.connect(lambda err: self._notify("重算出错", err))
             self._watcher.start()
         else:
             self._watcher.set_schematic(resolved)
+
+        # Ensure any existing SmartNotes in this schematic have `.md` mirrors in `<project>/smartnotes/`
+        self._export_project_markdowns_quietly()
 
         if self._tray is not None:
             self._act_status.setText(f"监听中: {resolved.name}")
@@ -517,6 +534,96 @@ class SmartNoteCompanion(QObject):
             "SmartNote 已自动重算更新",
             f"已刷新 {len(summary.updated_note_ids)} 张卡片{detail}，耗时 {summary.elapsed_ms:.0f} ms。",
         )
+
+    def _export_project_markdowns_quietly(self) -> None:
+        if self._schematic_path is None or not self._schematic_path.is_file():
+            return
+        try:
+            written = export_schematic_notes_to_markdown(
+                self._schematic_path, overwrite_existing=False
+            )
+            if self._watcher is not None:
+                for md_path in written:
+                    self._watcher.mark_md_self_write(md_path)
+            if written:
+                LOG.info(
+                    "Exported %d SmartNote markdown file(s) under %s",
+                    len(written),
+                    smartnotes_dir_for(self._schematic_path),
+                )
+        except Exception:
+            LOG.warning("Failed to export project markdown mirrors:\n%s", traceback.format_exc())
+
+    def _save_note_markdown_quietly(
+        self,
+        note_id: str,
+        source: str,
+        theme: str = "light",
+        transparent_bg: bool = False,
+    ) -> Path | None:
+        if self._schematic_path is None:
+            return None
+        try:
+            md_path, did_write = write_note_markdown(
+                self._schematic_path,
+                note_id=note_id,
+                source=source,
+                theme=theme,
+                transparent_bg=transparent_bg,
+            )
+            if self._watcher is not None:
+                self._watcher.mark_md_self_write(md_path)
+            self._pending_md_overrides.pop(note_id, None)
+            if did_write:
+                LOG.info("Saved SmartNote markdown source -> %s", md_path)
+            return md_path
+        except Exception:
+            LOG.warning("Failed to save SmartNote markdown source:\n%s", traceback.format_exc())
+            return None
+
+    def open_smartnotes_dir(self) -> None:
+        """Open `<kicad_project_dir>/smartnotes/` in Windows Explorer (exporting missing `.md` files first)."""
+        if not self._ensure_schematic_bound():
+            return
+        assert self._schematic_path is not None
+        notes_dir = smartnotes_dir_for(self._schematic_path)
+        notes_dir.mkdir(parents=True, exist_ok=True)
+        self._export_project_markdowns_quietly()
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(notes_dir))  # type: ignore[attr-defined]
+            LOG.info("Opened smartnotes directory: %s", notes_dir)
+        except OSError as exc:
+            self._notify("无法打开目录", f"{notes_dir}\n{exc}")
+
+    def _on_markdown_synced(self, result: MarkdownSyncResult) -> None:
+        """Handle external `.md` edit reverse-synced by `SchematicWatcher`."""
+        if not result.updated:
+            return
+        self._pending_md_overrides[result.note_id] = result
+        self._last_rendered_paste = {
+            "note_uuid": result.note_id,
+            "source": result.source,
+            "theme": result.theme,
+            "transparent_bg": result.transparent_bg,
+            "x": result.x,
+            "y": result.y,
+            "scale": result.scale,
+            "png_bytes": result.png_bytes,
+        }
+        status_note = "Synced" if not result.errors else ", ".join(result.errors)
+        if result.wrote_schematic:
+            self._notify(
+                "外部 Markdown 已反向同步",
+                f"{result.md_path.name} 已重算写回图纸（{result.elapsed_ms:.0f} ms, {status_note}）。"
+                f"在 KiCad 中可点「↻ 更新」原位刷新或「📋 粘贴」放置最新卡片。",
+            )
+        else:
+            self._notify(
+                "外部 Markdown 已重新渲染",
+                f"{result.md_path.name} 已按最新参数渲染（{result.elapsed_ms:.0f} ms, {status_note}），"
+                f"请点「📋 粘贴」放置到 KiCad 画布。",
+            )
 
     def recalc_now(self, *, force: bool = False) -> RecalcSummary | None:
         if not self._ensure_schematic_bound():
@@ -593,6 +700,14 @@ class SmartNoteCompanion(QObject):
                 )
                 return
 
+        # If an external editor updated `<project>/smartnotes/<note_id>.md` more recently
+        # than KiCad's in-memory card, apply the external Markdown source & theme!
+        md_override = self._pending_md_overrides.pop(target_id, None)
+        if md_override is not None:
+            target_source = md_override.source
+            target_theme = md_override.theme
+            target_transparent = md_override.transparent_bg
+
         # 4. Re-evaluate & re-render with the latest component values
         card, meta, eval_res = self._renderer.render_smartnote(
             target_source,
@@ -615,6 +730,12 @@ class SmartNoteCompanion(QObject):
             "scale": card.kicad_scale,
             "png_bytes": card.png_bytes,
         }
+        self._save_note_markdown_quietly(
+            meta.note_id,
+            target_source,
+            theme=target_theme,
+            transparent_bg=target_transparent,
+        )
         self._clipboard_bridge.paste_smartnote_into_kicad(
             hwnd,
             note_uuid=meta.note_id,
@@ -740,16 +861,19 @@ class SmartNoteCompanion(QObject):
         if selected is not None:
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
+            md_override = self._pending_md_overrides.get(selected.uuid)
+            edit_source = md_override.source if md_override is not None else selected.meta.source
+            edit_theme = md_override.theme if md_override is not None else selected.meta.theme
             self._edit_target_hwnd = hwnd
             self._edit_replace_selected = True
             self._edit_is_new_paste = False
             self._ensure_editor().open_note(
                 note_id=selected.uuid,
-                source=selected.meta.source,
+                source=edit_source,
                 components=comps,
                 x_mm=selected.x,
                 y_mm=selected.y,
-                theme=selected.meta.theme,
+                theme=edit_theme,
                 screen_pos=(cursor.x(), cursor.y()),
             )
             return
@@ -782,16 +906,19 @@ class SmartNoteCompanion(QObject):
                 target = notes[labels.index(chosen)]
 
         comps = doc.get_components(recursive=True)
+        md_override = self._pending_md_overrides.get(target.uuid)
+        edit_source = md_override.source if md_override is not None else target.meta.source
+        edit_theme = md_override.theme if md_override is not None else target.meta.theme
         self._edit_target_hwnd = 0
         self._edit_replace_selected = False
         self._edit_is_new_paste = False
         self._ensure_editor().open_note(
             note_id=target.uuid,
-            source=target.meta.source,
+            source=edit_source,
             components=comps,
             x_mm=target.x,
             y_mm=target.y,
-            theme=target.meta.theme,
+            theme=edit_theme,
             screen_pos=(cursor.x(), cursor.y()),
         )
 
@@ -832,6 +959,13 @@ class SmartNoteCompanion(QObject):
                 "scale": card.kicad_scale,
                 "png_bytes": card.png_bytes,
             }
+            # Mirror editable Markdown source into `<kicad_project>/smartnotes/<note_id>.md`
+            self._save_note_markdown_quietly(
+                meta.note_id,
+                payload.source,
+                theme=payload.theme,
+                transparent_bg=payload.transparent_bg,
+            )
 
             # Live KiCad paste mode (Add or Edit-Selected): enters KiCad's live canvas & Undo stack!
             if self._edit_target_hwnd and (self._edit_is_new_paste or self._edit_replace_selected):

@@ -34,6 +34,7 @@ class DockedKiCadMenuBar(QWidget):
     updateSelectedRequested = Signal()
     updateAllRequested = Signal()
     pasteLatestRequested = Signal()
+    openNotesDirRequested = Signal()
     selectSchematicRequested = Signal()
     watchToggled = Signal(bool)
     kicadTitleChanged = Signal(str)
@@ -157,6 +158,10 @@ class DockedKiCadMenuBar(QWidget):
         act_paste = QAction("📋 粘贴最新卡片到画布 (Ctrl+V)", menu)
         act_paste.triggered.connect(self.pasteLatestRequested.emit)
         menu.addAction(act_paste)
+
+        act_notes_dir = QAction("📝 打开 Markdown 源码目录 (smartnotes)", menu)
+        act_notes_dir.triggered.connect(self.openNotesDirRequested.emit)
+        menu.addAction(act_notes_dir)
 
         menu.addSeparator()
         act_bind = QAction("📂 手动指定原理图 (.kicad_sch)...", menu)
