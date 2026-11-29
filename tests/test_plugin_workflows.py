@@ -1,0 +1,162 @@
+"""Phase 4 tests: clipboard S-expr codec, KiCad title resolver, docked menu bar, and plugin installer."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from kicad_bridge.clipboard_bridge import (
+    format_smartnote_for_clipboard,
+    parse_smartnote_from_sexpr,
+)
+from kicad_bridge.coord_mapper import resolve_schematic_from_kicad_title
+from kicad_bridge.sexpr_parser import (
+    SmartNoteMeta,
+    create_minimal_png,
+    embed_smartnote_meta,
+)
+from ui.docked_menubar import DockedKiCadMenuBar
+
+# Import installer directly from kicad_plugin/
+_PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "kicad_plugin"
+if str(_PLUGIN_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PLUGIN_ROOT))
+from install_plugin import install_kicad_plugin  # noqa: E402
+
+
+def _ensure_app() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    assert isinstance(app, QApplication)
+    return app
+
+
+class TestClipboardBridge:
+    def test_clipboard_sexpr_roundtrip_standalone_and_wrapped(self) -> None:
+        meta = SmartNoteMeta(
+            note_id="abcd1234-5678-49ab-8cde-0123456789ef",
+            source="### 剪贴板测试\n- $\\tau = {{ R2 * C1 | unit('ms', 2) }}$",
+            theme="dark",
+            referenced_refs=["R2", "C1"],
+            last_values={"R2": "470k", "C1": "100n"},
+        )
+        png = embed_smartnote_meta(create_minimal_png(16, 12, (20, 40, 80, 255)), meta)
+        clip_text = format_smartnote_for_clipboard(
+            note_uuid=meta.note_id,
+            x=182.46,
+            y=163.43,
+            scale=0.372,
+            png_bytes=png,
+        )
+
+        # 1. Standalone `(image ...)` payload
+        parsed = parse_smartnote_from_sexpr(clip_text)
+        assert parsed is not None
+        assert parsed.uuid == meta.note_id
+        assert parsed.x == pytest.approx(182.46)
+        assert parsed.y == pytest.approx(163.43)
+        assert parsed.scale == pytest.approx(0.372)
+        assert parsed.meta == meta
+
+        # 2. Container-wrapped `(kicad_sch ... (image ...))` payload
+        wrapped = f"(kicad_sch (version 20250114)\n{clip_text}\n)"
+        parsed_wrapped = parse_smartnote_from_sexpr(wrapped)
+        assert parsed_wrapped is not None
+        assert parsed_wrapped.uuid == meta.note_id
+        assert parsed_wrapped.meta.source == meta.source
+
+    def test_clipboard_ignores_regular_image_and_plain_text(self) -> None:
+        plain_png = create_minimal_png(4, 4)
+        plain_clip = format_smartnote_for_clipboard(
+            note_uuid="plain-img", x=10.0, y=10.0, scale=1.0, png_bytes=plain_png
+        )
+        assert parse_smartnote_from_sexpr(plain_clip) is None
+        assert parse_smartnote_from_sexpr("hello world") is None
+        assert parse_smartnote_from_sexpr("") is None
+
+
+class TestSchematicTitleDiscovery:
+    def test_resolve_from_kicad_common_history_english_and_chinese(self, tmp_path: Path) -> None:
+        proj_dir = tmp_path / "my_board"
+        proj_dir.mkdir()
+        sch_file = proj_dir / "rectifier.kicad_sch"
+        pro_file = proj_dir / "rectifier.kicad_pro"
+        sch_file.write_text("(kicad_sch)", encoding="utf-8")
+        pro_file.write_text("{}", encoding="utf-8")
+
+        cfg_dir = tmp_path / "kicad_cfg_9.0"
+        cfg_dir.mkdir()
+        (cfg_dir / "kicad_common.json").write_text(
+            json.dumps(
+                {
+                    "session": {
+                        "remembered_files": [str(pro_file)],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # English title
+        r1 = resolve_schematic_from_kicad_title(
+            "rectifier — Schematic Editor", kicad_config_dirs=[cfg_dir]
+        )
+        assert r1 == sch_file.resolve()
+
+        # Chinese title with unsaved '*' marker
+        r2 = resolve_schematic_from_kicad_title(
+            "*rectifier — 原理图编辑器", kicad_config_dirs=[cfg_dir]
+        )
+        assert r2 == sch_file.resolve()
+
+        # Direct full path inside title
+        r3 = resolve_schematic_from_kicad_title(f"{sch_file} - Schematic Editor")
+        assert r3 == sch_file.resolve()
+
+
+class TestDockedMenuBarAndInstaller:
+    def test_docked_menubar_signals_and_state(self) -> None:
+        _ensure_app()
+        bar = DockedKiCadMenuBar()
+        try:
+            triggered: list[str] = []
+            bar.addRequested.connect(lambda: triggered.append("add"))
+            bar.editSelectedRequested.connect(lambda: triggered.append("edit"))
+            bar.updateSelectedRequested.connect(lambda: triggered.append("update_selected"))
+            bar.updateAllRequested.connect(lambda: triggered.append("update_all"))
+
+            bar.set_schematic_label("rectifier.kicad_sch")
+            bar.set_watch_checked(False)
+            assert bar._act_watch.isChecked() is False
+
+            bar.addRequested.emit()
+            bar.editSelectedRequested.emit()
+            bar.updateSelectedRequested.emit()
+            bar.updateAllRequested.emit()
+            assert triggered == ["add", "edit", "update_selected", "update_all"]
+        finally:
+            bar.close()
+
+    def test_plugin_installer_writes_valid_plugin_bundle(self, tmp_path: Path) -> None:
+        plugin_dir = tmp_path / "kicad9_plugins" / "kicad_smartnote"
+        bat_path = tmp_path / "Start_KiCad_SmartNote.bat"
+        info = install_kicad_plugin(
+            target_dir=plugin_dir,
+            launcher_bat_path=bat_path,
+            dry_run=False,
+        )
+
+        assert Path(info["plugin_dir"]) == plugin_dir
+        assert (plugin_dir / "__init__.py").is_file()
+        assert (plugin_dir / "smartnote_action.py").is_file()
+        runtime_json = plugin_dir / "smartnote_runtime.json"
+        assert runtime_json.is_file()
+        cfg = json.loads(runtime_json.read_text(encoding="utf-8"))
+        assert Path(cfg["main_py"]).name == "main.py"
+        assert bat_path.is_file()
+        assert "main.py" in bat_path.read_text(encoding="utf-8")

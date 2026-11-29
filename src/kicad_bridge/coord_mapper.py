@@ -10,8 +10,12 @@ Responsibilities:
 
 from __future__ import annotations
 
+import json
+import os
+import re
 import struct
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable
 
 from kicad_bridge.sexpr_parser import SmartNoteImage, iter_png_chunks
@@ -225,4 +229,76 @@ def is_point_in_kicad_canvas(screen_x: int, screen_y: int) -> WindowRect | None:
     cl, ct, cr, cb = win.canvas_rect()
     if cl <= screen_x <= cr and ct <= screen_y <= cb:
         return win
+    return None
+
+
+def resolve_schematic_from_kicad_title(
+    title: str,
+    *,
+    kicad_config_dirs: Iterable[Path] | None = None,
+) -> Path | None:
+    """Resolve the active `.kicad_sch` path from KiCad 9/10's window title & recent file history."""
+    if not title:
+        return None
+
+    # 1. Direct full path inside title (some KiCad builds display full path)
+    direct = re.search(r"([A-Za-z]:\\[^*?\"<>|]+?\.kicad_sch)", title)
+    if direct:
+        p = Path(direct.group(1))
+        if p.is_file():
+            return p.resolve()
+
+    # Extract project/sheet stem before " — " or " - " (e.g. "rectifier — Schematic Editor")
+    stem = re.split(r"\s+[—\-]\s+", title.strip(), maxsplit=1)[0].strip()
+    stem = stem.lstrip("*").strip()
+    if stem.lower().endswith(".kicad_sch"):
+        stem = stem[: -len(".kicad_sch")]
+    if not stem:
+        return None
+
+    # 2. Look up recent KiCad 9/10 project/schematic paths in kicad_common.json
+    if kicad_config_dirs is None:
+        appdata = os.environ.get("APPDATA", "")
+        dirs: list[Path] = []
+        if appdata:
+            for ver in ("9.0", "10.0", "8.0"):
+                dirs.append(Path(appdata) / "kicad" / ver)
+    else:
+        dirs = list(kicad_config_dirs)
+
+    candidate_paths: list[Path] = []
+    for cfg_dir in dirs:
+        common_json = cfg_dir / "kicad_common.json"
+        if not common_json.is_file():
+            continue
+        try:
+            data = json.loads(common_json.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        # Collect recent project / schematic paths from KiCad's history tables
+        for section_key in ("session", "history"):
+            section = data.get(section_key)
+            if not isinstance(section, dict):
+                continue
+            for val in section.values():
+                if isinstance(val, list):
+                    for entry in val:
+                        if isinstance(entry, str):
+                            candidate_paths.append(Path(entry))
+                        elif isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                            candidate_paths.append(Path(entry["path"]))
+
+    stem_lower = stem.lower()
+    for cand in candidate_paths:
+        # Recent entries may point to `.kicad_pro` or `.kicad_sch`
+        if cand.suffix.lower() == ".kicad_sch" and cand.stem.lower() == stem_lower and cand.is_file():
+            return cand.resolve()
+        if cand.suffix.lower() == ".kicad_pro":
+            sch = cand.with_suffix(".kicad_sch")
+            if sch.stem.lower() == stem_lower and sch.is_file():
+                return sch.resolve()
+            sibling = cand.parent / f"{stem}.kicad_sch"
+            if sibling.is_file():
+                return sibling.resolve()
+
     return None

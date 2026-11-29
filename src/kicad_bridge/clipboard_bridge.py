@@ -1,0 +1,304 @@
+"""KiCad 9/10 Clipboard S-Expression Bridge for live Add / Select-Edit / Select-Update.
+
+How it achieves native-like schematic integration without schematic IPC APIs:
+- **Inspect selected card (`Alt+E` / `Alt+U`)**: saves the user's clipboard, sends
+  `Ctrl+C` to the foreground KiCad Schematic Editor, parses the copied KiCad
+  `(image ...)` S-expression from `CF_UNICODETEXT`, extracts `SmartNoteMeta` from
+  its embedded PNG `tEXt` chunk, and restores the user's clipboard.
+- **Live add / replace (`Alt+N` / `Alt+E` / `Alt+U`)**: formats a standard KiCad
+  `(image ...)` S-expression onto the clipboard and sends (`Delete` +) `Ctrl+V`
+  to KiCad so the 4x PNG card appears immediately on the live canvas and enters
+  KiCad's native `Ctrl+Z` undo stack without requiring manual "File -> Revert".
+"""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+import ctypes.wintypes as wintypes
+import sys
+import time
+from typing import Any
+
+import sexpdata
+from PySide6.QtWidgets import QApplication
+
+from kicad_bridge.sexpr_parser import (
+    SmartNoteImage,
+    extract_smartnote_meta,
+    format_image_sexpr,
+)
+
+# Win32 SendInput constants
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+
+VK_CONTROL = 0x11
+VK_MENU = 0x12       # Alt
+VK_LMENU = 0xA4
+VK_RMENU = 0xA5
+VK_SHIFT = 0x10
+VK_DELETE = 0x2E
+VK_C = 0x43
+VK_S = 0x53
+VK_V = 0x56
+
+_CLIPBOARD_SENTINEL = "__KICAD_SMARTNOTE_CLIPBOARD_PROBE__"
+
+
+def _sym_name(atom: Any) -> str:
+    if isinstance(atom, sexpdata.Symbol):
+        return atom.value()
+    return str(atom)
+
+
+def _find_child(node: list[Any], tag: str) -> list[Any] | None:
+    for item in node[1:]:
+        if isinstance(item, list) and item and _sym_name(item[0]) == tag:
+            return item
+    return None
+
+
+def _extract_image_nodes(root: Any) -> list[list[Any]]:
+    """Find `(image ...)` nodes from either a standalone `(image ...)` or `(kicad_sch ...)` clipboard payload."""
+    if not isinstance(root, list) or not root:
+        return []
+    head = _sym_name(root[0])
+    if head == "image":
+        return [root]
+    # KiCad 9 may wrap copied schematic items in a container expression or return multiple items
+    images: list[list[Any]] = []
+    for item in root[1:]:
+        if isinstance(item, list) and item and _sym_name(item[0]) == "image":
+            images.append(item)
+    return images
+
+
+def parse_smartnote_from_sexpr(clipboard_text: str) -> SmartNoteImage | None:
+    """Parse a KiCad clipboard S-expression and return the embedded `SmartNoteImage`, if any."""
+    text = clipboard_text.strip()
+    if not text or "(image" not in text:
+        return None
+
+    # KiCad may place one or multiple top-level S-expressions on the clipboard;
+    # wrapping in a synthetic list handles both single and multi-item copies safely.
+    try:
+        parsed = sexpdata.loads(f"(__clip__ {text})")
+    except Exception:
+        return None
+
+    image_nodes: list[list[Any]] = []
+    if isinstance(parsed, list):
+        for item in parsed[1:]:
+            image_nodes.extend(_extract_image_nodes(item))
+
+    for node in image_nodes:
+        data_node = _find_child(node, "data")
+        if not data_node:
+            continue
+        b64_str = "".join(_sym_name(chunk) for chunk in data_node[1:])
+        try:
+            png_bytes = base64.b64decode(b64_str)
+        except Exception:
+            continue
+
+        meta = extract_smartnote_meta(png_bytes)
+        if meta is None:
+            continue
+
+        at_node = _find_child(node, "at")
+        x = float(at_node[1]) if at_node and len(at_node) >= 3 else 0.0
+        y = float(at_node[2]) if at_node and len(at_node) >= 3 else 0.0
+
+        scale_node = _find_child(node, "scale")
+        scale = float(scale_node[1]) if scale_node and len(scale_node) >= 2 else 1.0
+
+        uuid_node = _find_child(node, "uuid")
+        img_uuid = _sym_name(uuid_node[1]) if uuid_node and len(uuid_node) >= 2 else meta.note_id
+        if not meta.note_id and img_uuid:
+            meta.note_id = img_uuid
+
+        return SmartNoteImage(
+            uuid=img_uuid,
+            x=x,
+            y=y,
+            scale=scale,
+            png_bytes=png_bytes,
+            meta=meta,
+        )
+
+    return None
+
+
+def format_smartnote_for_clipboard(
+    *,
+    note_uuid: str,
+    x: float,
+    y: float,
+    scale: float,
+    png_bytes: bytes,
+) -> str:
+    """Format a KiCad 9/10-compatible `(image ...)` S-expression for direct `Ctrl+V` paste."""
+    return format_image_sexpr(
+        note_uuid=note_uuid,
+        x=x,
+        y=y,
+        scale=scale,
+        png_bytes=png_bytes,
+        indent="",
+        newline="\n",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Win32 Keyboard Input Helpers (SendInput)
+# ---------------------------------------------------------------------------
+
+if sys.platform == "win32":
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
+
+
+def _send_vk_sequence(events: list[tuple[int, int]]) -> None:
+    """Send a sequence of `(vk, flags)` keyboard events via Win32 `SendInput`."""
+    if sys.platform != "win32" or not events:
+        return
+    arr = (_INPUT * len(events))()
+    for idx, (vk, flags) in enumerate(events):
+        arr[idx].type = INPUT_KEYBOARD
+        arr[idx].union.ki = _KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0)
+    ctypes.windll.user32.SendInput(len(events), ctypes.byref(arr), ctypes.sizeof(_INPUT))
+
+
+def _release_alt_modifiers() -> None:
+    """Release logically-held Alt keys so global `Alt+*` hotkeys don't corrupt `Ctrl+C`/`Ctrl+V`."""
+    _send_vk_sequence(
+        [
+            (VK_LMENU, KEYEVENTF_KEYUP),
+            (VK_RMENU, KEYEVENTF_KEYUP),
+            (VK_MENU, KEYEVENTF_KEYUP),
+        ]
+    )
+
+
+def _send_ctrl_key(vk: int) -> None:
+    _release_alt_modifiers()
+    _send_vk_sequence(
+        [
+            (VK_CONTROL, 0),
+            (vk, 0),
+            (vk, KEYEVENTF_KEYUP),
+            (VK_CONTROL, KEYEVENTF_KEYUP),
+        ]
+    )
+
+
+def _send_key(vk: int) -> None:
+    _release_alt_modifiers()
+    _send_vk_sequence([(vk, 0), (vk, KEYEVENTF_KEYUP)])
+
+
+def _focus_hwnd(hwnd: int) -> None:
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+class WindowsClipboardBridge:
+    """High-level bridge between KiCad 9/10 live selection and SmartNote actions."""
+
+    def inspect_selected_smartnote(
+        self,
+        kicad_hwnd: int,
+        *,
+        timeout_sec: float = 0.35,
+    ) -> SmartNoteImage | None:
+        """Send `Ctrl+C` to KiCad, parse any selected SmartNote `(image ...)`, and restore clipboard."""
+        app = QApplication.instance()
+        if app is None:
+            return None
+        clipboard = app.clipboard()
+        previous_text = clipboard.text()
+
+        try:
+            clipboard.setText(_CLIPBOARD_SENTINEL)
+            app.processEvents()
+
+            _focus_hwnd(kicad_hwnd)
+            time.sleep(0.03)
+            _send_ctrl_key(VK_C)
+
+            copied = _CLIPBOARD_SENTINEL
+            deadline = time.monotonic() + timeout_sec
+            while time.monotonic() < deadline:
+                app.processEvents()
+                current = clipboard.text()
+                if current and current != _CLIPBOARD_SENTINEL:
+                    copied = current
+                    break
+                time.sleep(0.015)
+
+            if copied == _CLIPBOARD_SENTINEL:
+                return None
+            return parse_smartnote_from_sexpr(copied)
+        finally:
+            clipboard.setText(previous_text)
+            app.processEvents()
+
+    def trigger_kicad_save(self, kicad_hwnd: int, wait_sec: float = 0.25) -> None:
+        """Send `Ctrl+S` to KiCad so disk `.kicad_sch` reflects latest edits before recalc."""
+        _focus_hwnd(kicad_hwnd)
+        time.sleep(0.03)
+        _send_ctrl_key(VK_S)
+        time.sleep(wait_sec)
+
+    def paste_smartnote_into_kicad(
+        self,
+        kicad_hwnd: int,
+        *,
+        note_uuid: str,
+        x: float,
+        y: float,
+        scale: float,
+        png_bytes: bytes,
+        replace_selected: bool = False,
+    ) -> bool:
+        """Place rendered SmartNote `(image ...)` onto clipboard and paste live into KiCad."""
+        app = QApplication.instance()
+        if app is None:
+            return False
+
+        sexpr = format_smartnote_for_clipboard(
+            note_uuid=note_uuid,
+            x=x,
+            y=y,
+            scale=scale,
+            png_bytes=png_bytes,
+        )
+        clipboard = app.clipboard()
+        clipboard.setText(sexpr)
+        app.processEvents()
+
+        _focus_hwnd(kicad_hwnd)
+        time.sleep(0.04)
+        if replace_selected:
+            _send_key(VK_DELETE)
+            time.sleep(0.05)
+        _send_ctrl_key(VK_V)
+        return True

@@ -1,17 +1,20 @@
-"""KiCad SmartNote — Windows 11 Desktop Companion Entry Point.
+"""KiCad SmartNote — Windows 11 Plugin & Desktop Companion Entry Point.
 
-Supports three modes:
-1. Interactive Desktop Companion (default):
-   - System tray icon + Windows global hotkeys (`Alt+N` new card, `Alt+E` edit card,
-     `Alt+R` force recalculate all cards) + optional KiCad canvas double-click hook.
-   - `watchdog` background save watcher: automatically recalculates & re-renders
-     affected 4x PNG cards within <1 s after pressing `Ctrl+S` in KiCad 9/10.
-   - Frameless floating CodeMirror 6 + KaTeX editor with `@`/`{{` autocomplete
-     and automatic render/write-back on focus-out (`WindowDeactivate`).
-2. One-shot CLI Recalc:
-   `uv run python src/main.py --recalc path/to/file.kicad_sch [--force]`
-3. Headless Watch-Only Daemon:
-   `uv run python src/main.py --watch-only path/to/file.kicad_sch`
+Plugin & Companion Features:
+1. Docked CAD Menu Bar on KiCad 9/10 Schematic Editor (`[ SmartNote ▾ ]`, `+ 添加`,
+   `✎ 编辑`, `↻ 更新`) — auto-tracks the active KiCad schematic window.
+2. Live KiCad Selection & Clipboard S-Expression Bridge:
+   - `Alt+N` / Menu「添加 SmartNote」: create a card in Floating Editor and paste
+     directly onto the live KiCad canvas (`Ctrl+V`, supports `Ctrl+Z` undo!).
+   - `Alt+E` / Menu「编辑选中 SmartNote」: inspect the selected card in KiCad via
+     clipboard S-expr (`Ctrl+C`), open its exact `tEXt` source in Floating Editor,
+     and replace live on blur / `Ctrl+Enter`.
+   - `Alt+U` / Menu「更新选中 SmartNote」: auto-save latest component edits (`Ctrl+S`),
+     inspect the selected card, recalculate & re-render its 4x PNG, and replace live!
+   - `Alt+R` / Menu「更新图纸全部 SmartNote」: batch recalculate all cards on disk.
+3. `watchdog` background save monitor: auto-recalculates cards within <1 s after
+   pressing `Ctrl+S` in KiCad.
+4. Auto-discovery of the active `.kicad_sch` from KiCad 9/10 window title & config.
 """
 
 from __future__ import annotations
@@ -39,11 +42,14 @@ from PySide6.QtWidgets import (  # noqa: E402
     QSystemTrayIcon,
 )
 
+from kicad_bridge.clipboard_bridge import WindowsClipboardBridge  # noqa: E402
 from kicad_bridge.coord_mapper import (  # noqa: E402
     ViewportTransform,
     find_nearest_note_mm,
     find_note_at_mm,
+    get_foreground_kicad_window,
     is_point_in_kicad_canvas,
+    resolve_schematic_from_kicad_title,
 )
 from kicad_bridge.file_watcher import (  # noqa: E402
     RecalcSummary,
@@ -52,6 +58,7 @@ from kicad_bridge.file_watcher import (  # noqa: E402
 )
 from kicad_bridge.sexpr_parser import SchematicDocument  # noqa: E402
 from ui.card_renderer import CardRenderer  # noqa: E402
+from ui.docked_menubar import DockedKiCadMenuBar  # noqa: E402
 from ui.floating_editor import EditorCommitPayload, FloatingEditorWindow  # noqa: E402
 
 # Win32 constants for global hotkeys and low-level mouse double-click hook
@@ -60,7 +67,8 @@ MOD_ALT = 0x0001
 MOD_NOREPEAT = 0x4000
 HOTKEY_NEW_NOTE = 1001
 HOTKEY_EDIT_NOTE = 1002
-HOTKEY_RECALC_ALL = 1003
+HOTKEY_UPDATE_SELECTED = 1003
+HOTKEY_RECALC_ALL = 1004
 
 WH_MOUSE_LL = 14
 WM_LBUTTONDOWN = 0x0201
@@ -178,9 +186,7 @@ class KiCadDoubleClickHook(QObject):
                 self._last_click_time = now
                 self._last_click_pos = (x, y)
                 if dt <= self._dbl_time_sec and dx <= 6 and dy <= 6:
-                    # Reset so triple-click doesn't double-fire
                     self._last_click_time = 0.0
-                    # Dispatch asynchronously so we never stall Windows mouse input
                     QTimer.singleShot(0, lambda px=x, py=y: self._check_and_emit(px, py))
             return user32.CallNextHookEx(None, n_code, w_param, l_param)
 
@@ -204,7 +210,7 @@ class KiCadDoubleClickHook(QObject):
 
 
 class SmartNoteCompanion(QObject):
-    """Main desktop companion coordinating Renderer, FloatingEditor, Watcher, Tray & Hotkeys."""
+    """Main desktop plugin companion coordinating Renderer, Editor, Docked Menu, Clipboard & Watcher."""
 
     def __init__(
         self,
@@ -212,15 +218,21 @@ class SmartNoteCompanion(QObject):
         schematic_path: Path | None = None,
         *,
         enable_tray: bool = True,
+        enable_dock_bar: bool = True,
         enable_hotkeys: bool = True,
         enable_double_click: bool = True,
     ) -> None:
         super().__init__()
         self._app = app
         self._schematic_path: Path | None = schematic_path.resolve() if schematic_path else None
+        self._clipboard_bridge = WindowsClipboardBridge()
+
+        # Track whether the current editor session should live-paste back into KiCad
+        self._edit_target_hwnd: int = 0
+        self._edit_replace_selected: bool = False
+        self._edit_is_new_paste: bool = False
 
         self._renderer = CardRenderer(dpr=4.0)
-        # Warm up offscreen renderer once at startup so interactive edits feel instant (<150ms)
         self._renderer.render(
             "### Warmup\n$$H(j\\omega)=\\frac{1}{1+j\\omega RC}$$\n| A | B |\n|---|---|\n| 1 | 2 |",
             status_text="✓ Synced",
@@ -229,14 +241,21 @@ class SmartNoteCompanion(QObject):
         self._editor: FloatingEditorWindow | None = None
         self._watcher: SchematicWatcher | None = None
         self._tray: QSystemTrayIcon | None = None
+        self._dock_bar: DockedKiCadMenuBar | None = None
         self._hotkey_filter: WindowsHotkeyFilter | None = None
         self._dblclick_hook: KiCadDoubleClickHook | None = None
 
         if enable_tray:
             self._setup_tray()
 
+        if enable_dock_bar:
+            self._setup_dock_bar()
+
         if self._schematic_path is not None:
             self.set_schematic(self._schematic_path)
+        else:
+            # Try auto-discovering currently open KiCad 9 schematic on startup
+            self._try_auto_bind_active_kicad()
 
         if enable_hotkeys:
             self._setup_hotkeys()
@@ -252,12 +271,49 @@ class SmartNoteCompanion(QObject):
             self._editor.commitRequested.connect(self._on_editor_commit)
         return self._editor
 
+    def _active_kicad_hwnd(self) -> int:
+        fg = get_foreground_kicad_window()
+        if fg is not None:
+            return fg.hwnd
+        if self._dock_bar is not None and self._dock_bar.last_kicad_hwnd:
+            return self._dock_bar.last_kicad_hwnd
+        return 0
+
+    def _try_auto_bind_active_kicad(self) -> bool:
+        win = get_foreground_kicad_window()
+        if win is None:
+            return False
+        resolved = resolve_schematic_from_kicad_title(win.title)
+        if resolved is not None and resolved != self._schematic_path:
+            self.set_schematic(resolved)
+            return True
+        return False
+
+    def _ensure_schematic_bound(self) -> bool:
+        if self._schematic_path is not None and self._schematic_path.is_file():
+            return True
+        if self._try_auto_bind_active_kicad():
+            return True
+        self.choose_schematic_dialog()
+        return self._schematic_path is not None and self._schematic_path.is_file()
+
+    def _setup_dock_bar(self) -> None:
+        bar = DockedKiCadMenuBar()
+        bar.addRequested.connect(self.open_new_note)
+        bar.editSelectedRequested.connect(self.open_edit_note)
+        bar.updateSelectedRequested.connect(self.update_selected_note)
+        bar.updateAllRequested.connect(lambda: self.recalc_now(force=True))
+        bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
+        bar.watchToggled.connect(self._on_watch_toggled)
+        bar.start_tracking()
+        self._dock_bar = bar
+
     def _setup_tray(self) -> None:
         tray = QSystemTrayIcon(_create_tray_icon(), self)
         tray.setToolTip("KiCad SmartNote")
 
         menu = QMenu()
-        self._act_status = QAction("未绑定原理图", menu)
+        self._act_status = QAction("未绑定原理图（打开 KiCad 后自动识别）", menu)
         self._act_status.setEnabled(False)
         menu.addAction(self._act_status)
         menu.addSeparator()
@@ -266,19 +322,29 @@ class SmartNoteCompanion(QObject):
         act_open.triggered.connect(self.choose_schematic_dialog)
         menu.addAction(act_open)
 
-        act_new = QAction("新建 SmartNote 卡片 (Alt+N)", menu)
+        act_new = QAction("➕ 添加 SmartNote 卡片 (Alt+N)", menu)
         act_new.triggered.connect(self.open_new_note)
         menu.addAction(act_new)
 
-        act_edit = QAction("编辑 SmartNote 卡片 (Alt+E)", menu)
+        act_edit = QAction("✎ 编辑选中 SmartNote (Alt+E)", menu)
         act_edit.triggered.connect(self.open_edit_note)
         menu.addAction(act_edit)
 
-        act_recalc = QAction("立即重算全部卡片 (Alt+R)", menu)
+        act_upd_sel = QAction("↻ 更新选中 SmartNote (Alt+U)", menu)
+        act_upd_sel.triggered.connect(self.update_selected_note)
+        menu.addAction(act_upd_sel)
+
+        act_recalc = QAction("⟳ 更新图纸全部卡片 (Alt+R)", menu)
         act_recalc.triggered.connect(lambda: self.recalc_now(force=True))
         menu.addAction(act_recalc)
 
         menu.addSeparator()
+        self._act_dock = QAction("显示 KiCad 顶部吸附菜单条", menu)
+        self._act_dock.setCheckable(True)
+        self._act_dock.setChecked(True)
+        self._act_dock.toggled.connect(self._on_dock_toggled)
+        menu.addAction(self._act_dock)
+
         self._act_watch = QAction("自动监听 KiCad 保存 (watchdog)", menu)
         self._act_watch.setCheckable(True)
         self._act_watch.setChecked(True)
@@ -298,6 +364,7 @@ class SmartNoteCompanion(QObject):
         hf = WindowsHotkeyFilter(self._on_hotkey)
         hf.register(HOTKEY_NEW_NOTE, MOD_ALT | MOD_NOREPEAT, ord("N"))
         hf.register(HOTKEY_EDIT_NOTE, MOD_ALT | MOD_NOREPEAT, ord("E"))
+        hf.register(HOTKEY_UPDATE_SELECTED, MOD_ALT | MOD_NOREPEAT, ord("U"))
         hf.register(HOTKEY_RECALC_ALL, MOD_ALT | MOD_NOREPEAT, ord("R"))
         self._app.installNativeEventFilter(hf)
         self._hotkey_filter = hf
@@ -307,6 +374,8 @@ class SmartNoteCompanion(QObject):
             self.open_new_note()
         elif hotkey_id == HOTKEY_EDIT_NOTE:
             self.open_edit_note()
+        elif hotkey_id == HOTKEY_UPDATE_SELECTED:
+            self.update_selected_note()
         elif hotkey_id == HOTKEY_RECALC_ALL:
             self.recalc_now(force=True)
 
@@ -324,9 +393,7 @@ class SmartNoteCompanion(QObject):
         if self._watcher is None:
             self._watcher = SchematicWatcher(resolved, self._renderer, parent=self)
             self._watcher.recalculated.connect(self._on_watcher_recalculated)
-            self._watcher.errorOccurred.connect(
-                lambda err: self._notify("重算出错", err)
-            )
+            self._watcher.errorOccurred.connect(lambda err: self._notify("重算出错", err))
             self._watcher.start()
         else:
             self._watcher.set_schematic(resolved)
@@ -334,7 +401,9 @@ class SmartNoteCompanion(QObject):
         if self._tray is not None:
             self._act_status.setText(f"监听中: {resolved.name}")
             self._tray.setToolTip(f"KiCad SmartNote — {resolved.name}")
-        self._notify("已绑定原理图", f"正在自动监听 {resolved.name}（在 KiCad 中按 Ctrl+S 即可自动重算）")
+        if self._dock_bar is not None:
+            self._dock_bar.set_schematic_label(resolved.name)
+        self._notify("已绑定原理图", f"当前原理图: {resolved.name}")
 
     def choose_schematic_dialog(self) -> None:
         start_dir = str(self._schematic_path.parent) if self._schematic_path else ""
@@ -347,7 +416,17 @@ class SmartNoteCompanion(QObject):
         if selected:
             self.set_schematic(selected)
 
+    def _on_dock_toggled(self, checked: bool) -> None:
+        if self._dock_bar is not None:
+            self._dock_bar.set_dock_enabled(checked)
+
     def _on_watch_toggled(self, checked: bool) -> None:
+        if self._tray is not None:
+            self._act_watch.blockSignals(True)
+            self._act_watch.setChecked(checked)
+            self._act_watch.blockSignals(False)
+        if self._dock_bar is not None:
+            self._dock_bar.set_watch_checked(checked)
         if self._watcher is None:
             return
         if checked:
@@ -364,33 +443,93 @@ class SmartNoteCompanion(QObject):
         detail = f" ({changes_desc})" if changes_desc else ""
         self._notify(
             "SmartNote 已自动重算更新",
-            f"已刷新 {len(summary.updated_note_ids)} 张卡片{detail}，耗时 {summary.elapsed_ms:.0f} ms。"
-            f"在 KiCad 中点击「文件 → 还原」可立即查看最新图元。",
+            f"已刷新 {len(summary.updated_note_ids)} 张卡片{detail}，耗时 {summary.elapsed_ms:.0f} ms。",
         )
 
     def recalc_now(self, *, force: bool = False) -> RecalcSummary | None:
-        if self._schematic_path is None:
-            self.choose_schematic_dialog()
+        if not self._ensure_schematic_bound():
             return None
+        hwnd = self._active_kicad_hwnd()
+        if hwnd:
+            self._clipboard_bridge.trigger_kicad_save(hwnd, wait_sec=0.2)
         if self._watcher is not None:
             return self._watcher.trigger_recalc(force=force)
         return recalculate_schematic(self._schematic_path, self._renderer, force=force)
 
-    def _on_kicad_double_click(self, screen_x: int, screen_y: int) -> None:
-        if self._schematic_path is None or not self._schematic_path.is_file():
+    def update_selected_note(self) -> None:
+        """Hotkey `Alt+U` / Menu「更新选中卡片」: recalc & live-replace ONLY the selected card."""
+        if not self._ensure_schematic_bound():
             return
+        assert self._schematic_path is not None
+
+        hwnd = self._active_kicad_hwnd()
+        if not hwnd:
+            self._notify("提示", "未检测到激活的 KiCad 原理图窗口，已转为重算整张图纸。")
+            self.recalc_now(force=True)
+            return
+
+        # 1. Inspect the currently selected card in KiCad via Ctrl+C
+        selected = self._clipboard_bridge.inspect_selected_smartnote(hwnd)
+        if selected is None:
+            self._notify("未选中 SmartNote 卡片", "请先在 KiCad 中单击选中一张 SmartNote 卡片，再按 Alt+U。")
+            return
+
+        # 2. Save latest KiCad component edits to disk so evaluator sees fresh values
+        if self._watcher is not None:
+            self._watcher.mark_self_write(cooldown_sec=0.8)
+        self._clipboard_bridge.trigger_kicad_save(hwnd, wait_sec=0.2)
+
+        # 3. Re-evaluate & re-render ONLY this card
+        doc = SchematicDocument.load(self._schematic_path)
+        comps = doc.get_components(recursive=True)
+        card, meta, eval_res = self._renderer.render_smartnote(
+            selected.meta.source,
+            comps,
+            note_id=selected.uuid,
+            theme=selected.meta.theme,
+            dpr=4.0,
+            show_status=True,
+        )
+
+        # 4. Live-replace the selected card right inside KiCad (Delete + Ctrl+V)
+        self._clipboard_bridge.paste_smartnote_into_kicad(
+            hwnd,
+            note_uuid=meta.note_id,
+            x=selected.x,
+            y=selected.y,
+            scale=card.kicad_scale,
+            png_bytes=card.png_bytes,
+            replace_selected=True,
+        )
+        status_note = "Synced" if eval_res.ok else ", ".join(eval_res.errors)
+        self._notify(
+            "选中 SmartNote 已即时更新",
+            f"耗时 {card.render_time_ms:.0f} ms ({status_note})，单击画布放置并按 Ctrl+S 保存。",
+        )
+
+    def _on_kicad_double_click(self, screen_x: int, screen_y: int) -> None:
+        if not self._ensure_schematic_bound():
+            return
+        assert self._schematic_path is not None
         win = is_point_in_kicad_canvas(screen_x, screen_y)
         if win is None:
             return
-        doc = SchematicDocument.load(self._schematic_path)
-        notes = doc.list_smartnotes()
-        if not notes:
-            return
-        transform = ViewportTransform.fit_sheet(win)
-        x_mm, y_mm = transform.screen_to_mm(screen_x, screen_y)
-        hit = find_note_at_mm(notes, x_mm, y_mm, margin_mm=6.0)
+        # Prefer clipboard selection inspection first; fall back to coordinate hit-test
+        hit = self._clipboard_bridge.inspect_selected_smartnote(win.hwnd)
+        replace_selected = hit is not None
+        if hit is None:
+            doc = SchematicDocument.load(self._schematic_path)
+            notes = doc.list_smartnotes()
+            if not notes:
+                return
+            x_mm, y_mm = ViewportTransform.fit_sheet(win).screen_to_mm(screen_x, screen_y)
+            hit = find_note_at_mm(notes, x_mm, y_mm, margin_mm=6.0)
         if hit is not None:
+            doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
+            self._edit_target_hwnd = win.hwnd
+            self._edit_replace_selected = replace_selected
+            self._edit_is_new_paste = False
             self._ensure_editor().open_note(
                 note_id=hit.uuid,
                 source=hit.meta.source,
@@ -402,10 +541,15 @@ class SmartNoteCompanion(QObject):
             )
 
     def open_new_note(self) -> None:
-        if self._schematic_path is None:
-            self.choose_schematic_dialog()
-            if self._schematic_path is None:
-                return
+        """Hotkey `Alt+N` / Menu「添加 SmartNote」: open floating editor and paste live into KiCad."""
+        if not self._ensure_schematic_bound():
+            return
+        assert self._schematic_path is not None
+
+        hwnd = self._active_kicad_hwnd()
+        if hwnd:
+            self._clipboard_bridge.trigger_kicad_save(hwnd, wait_sec=0.15)
+
         doc = SchematicDocument.load(self._schematic_path)
         comps = doc.get_components(recursive=True)
         cursor = QCursor.pos()
@@ -413,6 +557,10 @@ class SmartNoteCompanion(QObject):
         win = is_point_in_kicad_canvas(cursor.x(), cursor.y())
         if win is not None:
             x_mm, y_mm = ViewportTransform.fit_sheet(win).screen_to_mm(cursor.x(), cursor.y())
+
+        self._edit_target_hwnd = hwnd
+        self._edit_replace_selected = False
+        self._edit_is_new_paste = bool(hwnd)
 
         self._ensure_editor().open_note(
             note_id=str(uuid_lib.uuid4()),
@@ -425,17 +573,42 @@ class SmartNoteCompanion(QObject):
         )
 
     def open_edit_note(self) -> None:
-        if self._schematic_path is None:
-            self.choose_schematic_dialog()
-            if self._schematic_path is None:
-                return
+        """Hotkey `Alt+E` / Menu「编辑选中卡片」: inspect selected card in KiCad and edit live."""
+        if not self._ensure_schematic_bound():
+            return
+        assert self._schematic_path is not None
+
+        hwnd = self._active_kicad_hwnd()
+        cursor = QCursor.pos()
+
+        # 1. Best path: read the exact selected SmartNote directly from KiCad via Ctrl+C
+        selected = (
+            self._clipboard_bridge.inspect_selected_smartnote(hwnd) if hwnd else None
+        )
+        if selected is not None:
+            doc = SchematicDocument.load(self._schematic_path)
+            comps = doc.get_components(recursive=True)
+            self._edit_target_hwnd = hwnd
+            self._edit_replace_selected = True
+            self._edit_is_new_paste = False
+            self._ensure_editor().open_note(
+                note_id=selected.uuid,
+                source=selected.meta.source,
+                components=comps,
+                x_mm=selected.x,
+                y_mm=selected.y,
+                theme=selected.meta.theme,
+                screen_pos=(cursor.x(), cursor.y()),
+            )
+            return
+
+        # 2. Fallback: pick from cards saved in `.kicad_sch`
         doc = SchematicDocument.load(self._schematic_path)
         notes = doc.list_smartnotes()
         if not notes:
             self.open_new_note()
             return
 
-        cursor = QCursor.pos()
         target = notes[0]
         if len(notes) > 1:
             win = is_point_in_kicad_canvas(cursor.x(), cursor.y())
@@ -457,6 +630,9 @@ class SmartNoteCompanion(QObject):
                 target = notes[labels.index(chosen)]
 
         comps = doc.get_components(recursive=True)
+        self._edit_target_hwnd = 0
+        self._edit_replace_selected = False
+        self._edit_is_new_paste = False
         self._ensure_editor().open_note(
             note_id=target.uuid,
             source=target.meta.source,
@@ -481,6 +657,28 @@ class SmartNoteCompanion(QObject):
             dpr=4.0,
             show_status=True,
         )
+
+        # Live KiCad paste mode (Add or Edit-Selected): enters KiCad's live canvas & Undo stack!
+        if self._edit_target_hwnd and (self._edit_is_new_paste or self._edit_replace_selected):
+            pasted = self._clipboard_bridge.paste_smartnote_into_kicad(
+                self._edit_target_hwnd,
+                note_uuid=meta.note_id,
+                x=payload.x_mm,
+                y=payload.y_mm,
+                scale=card.kicad_scale,
+                png_bytes=card.png_bytes,
+                replace_selected=self._edit_replace_selected,
+            )
+            if pasted:
+                action_label = "替换" if self._edit_replace_selected else "添加"
+                self._notify(
+                    f"SmartNote 已{action_label}到 KiCad 画布",
+                    f"渲染耗时 {card.render_time_ms:.0f} ms ({card.width_px}×{card.height_px} px)。"
+                    f"在画布点击定位并按 Ctrl+S 保存。",
+                )
+                return
+
+        # Direct lossless `.kicad_sch` writeback fallback (when KiCad window wasn't active)
         doc.upsert_smartnote(
             note_id=meta.note_id,
             x=payload.x_mm,
@@ -493,9 +691,8 @@ class SmartNoteCompanion(QObject):
         if self._watcher is not None:
             self._watcher.mark_self_write(cooldown_sec=1.5)
         self._notify(
-            "SmartNote 渲染已写回",
-            f"卡片已更新 ({card.width_px}×{card.height_px} px, {card.render_time_ms:.0f} ms)。"
-            f"在 KiCad 中按「文件 → 还原」刷新画布。",
+            "SmartNote 渲染已写回图纸文件",
+            f"卡片已更新 ({card.width_px}×{card.height_px} px, {card.render_time_ms:.0f} ms)。",
         )
 
     def shutdown(self) -> None:
@@ -504,6 +701,9 @@ class SmartNoteCompanion(QObject):
         if self._hotkey_filter is not None:
             self._hotkey_filter.unregister_all()
             self._app.removeNativeEventFilter(self._hotkey_filter)
+        if self._dock_bar is not None:
+            self._dock_bar.stop_tracking()
+            self._dock_bar.close()
         if self._watcher is not None:
             self._watcher.stop()
         if self._editor is not None:
@@ -517,7 +717,7 @@ class SmartNoteCompanion(QObject):
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kicad-smartnote",
-        description="KiCad 9/10 Parametric Calculation & Rich-Text Annotation Companion",
+        description="KiCad 9/10 Parametric Calculation & Rich-Text Annotation Plugin Companion",
     )
     parser.add_argument(
         "--sch",
@@ -543,6 +743,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="SCH_PATH",
         help="Headless watcher mode: monitor SCH_PATH and auto-recalculate on every KiCad Ctrl+S.",
+    )
+    parser.add_argument(
+        "--no-dock",
+        action="store_true",
+        help="Disable the docked CAD menu bar on KiCad Schematic Editor (use system tray + hotkeys only).",
     )
     return parser
 
@@ -595,8 +800,12 @@ def main(argv: list[str] | None = None) -> int:
             watcher.stop()
             renderer.close()
 
-    # Mode 3: Full Windows System Tray Companion
-    companion = SmartNoteCompanion(app, schematic_path=args.sch)
+    # Mode 3: Full KiCad 9/10 Plugin Companion (Docked Menu Bar + Tray + Global Hotkeys + Watchdog)
+    companion = SmartNoteCompanion(
+        app,
+        schematic_path=args.sch,
+        enable_dock_bar=not args.no_dock,
+    )
     app.aboutToQuit.connect(companion.shutdown)
     return app.exec()
 
