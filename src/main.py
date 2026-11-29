@@ -346,6 +346,7 @@ class SmartNoteCompanion(QObject):
         bar.pasteLatestRequested.connect(self.paste_latest_note)
         bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
         bar.watchToggled.connect(self._on_watch_toggled)
+        bar.quitRequested.connect(self.shutdown)
         bar.kicadTitleChanged.connect(
             lambda title: self._try_auto_bind_active_kicad(title, silent=True)
         )

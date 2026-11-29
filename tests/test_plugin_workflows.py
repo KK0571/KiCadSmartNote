@@ -157,6 +157,7 @@ class TestDockedMenuBarAndInstaller:
             bar.updateSelectedRequested.connect(lambda: triggered.append("update_selected"))
             bar.updateAllRequested.connect(lambda: triggered.append("update_all"))
             bar.pasteLatestRequested.connect(lambda: triggered.append("paste"))
+            bar.quitRequested.connect(lambda: triggered.append("quit"))
 
             bar.set_schematic_label("rectifier.kicad_sch")
             bar.set_watch_checked(False)
@@ -180,7 +181,8 @@ class TestDockedMenuBarAndInstaller:
             bar.updateSelectedRequested.emit()
             bar.updateAllRequested.emit()
             bar.pasteLatestRequested.emit()
-            assert triggered == ["add", "edit", "update_selected", "update_all", "paste"]
+            bar.quitRequested.emit()
+            assert triggered == ["add", "edit", "update_selected", "update_all", "paste", "quit"]
         finally:
             bar.close()
 

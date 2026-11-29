@@ -37,6 +37,7 @@ class DockedKiCadMenuBar(QWidget):
     selectSchematicRequested = Signal()
     watchToggled = Signal(bool)
     kicadTitleChanged = Signal(str)
+    quitRequested = Signal()
 
     def __init__(
         self,
@@ -100,6 +101,15 @@ class DockedKiCadMenuBar(QWidget):
             }
             QToolButton#SnMenuBtn:hover {
                 background: #1d4ed8;
+            }
+            QPushButton#SnQuitBtn {
+                color: #64748b;
+                padding: 2px 6px;
+            }
+            QPushButton#SnQuitBtn:hover {
+                background: #fee2e2;
+                color: #dc2626;
+                border-color: #fca5a5;
             }
             """
         )
@@ -168,6 +178,10 @@ class DockedKiCadMenuBar(QWidget):
         act_hide.triggered.connect(lambda: self.set_dock_enabled(False))
         menu.addAction(act_hide)
 
+        act_quit = QAction("⏻ 退出 SmartNote", menu)
+        act_quit.triggered.connect(self.quitRequested.emit)
+        menu.addAction(act_quit)
+
         self._menu_btn.setMenu(menu)
         layout.addWidget(self._menu_btn)
 
@@ -191,6 +205,12 @@ class DockedKiCadMenuBar(QWidget):
         btn_paste.setToolTip("将最近渲染好的 SmartNote 卡片直接粘贴到 KiCad 画布 (Ctrl+V)")
         btn_paste.clicked.connect(self.pasteLatestRequested.emit)
         layout.addWidget(btn_paste)
+
+        btn_quit = QPushButton("✕", self)
+        btn_quit.setObjectName("SnQuitBtn")
+        btn_quit.setToolTip("退出 SmartNote")
+        btn_quit.clicked.connect(self.quitRequested.emit)
+        layout.addWidget(btn_quit)
 
         self.adjustSize()
 
