@@ -248,14 +248,20 @@ def resolve_schematic_from_kicad_title(
         if p.is_file():
             return p.resolve()
 
-    # Extract project/sheet stem before " — " or " - "
-    # Handles KiCad 9 titles like "*rectifier [rectifier] — 原理图编辑器" or "rectifier — Schematic Editor"
-    stem = re.split(r"\s+[—\-]\s+", title.strip(), maxsplit=1)[0].strip()
-    stem = stem.lstrip("*").strip()
-    stem = re.sub(r"\s*\[[^\]]*\]\s*$", "", stem).strip()
-    if stem.lower().endswith(".kicad_sch"):
-        stem = stem[: -len(".kicad_sch")]
-    if not stem:
+    # Extract sheet stem AND optional `[project_name]` before " — " or " - "
+    # Handles KiCad 9 titles like:
+    #   "*rectifier [rectifier] — 原理图编辑器"
+    #   "rectifier_phase2_preview [rectifier] — 原理图编辑器"
+    #   "rectifier — Schematic Editor"
+    left_part = re.split(r"\s+[—\-]\s+", title.strip(), maxsplit=1)[0].strip()
+    left_part = left_part.lstrip("*").strip()
+
+    proj_match = re.search(r"\[([^\]]+)\]\s*$", left_part)
+    project_stem = proj_match.group(1).strip() if proj_match else ""
+    sheet_stem = re.sub(r"\s*\[[^\]]*\]\s*$", "", left_part).strip()
+    if sheet_stem.lower().endswith(".kicad_sch"):
+        sheet_stem = sheet_stem[: -len(".kicad_sch")]
+    if not sheet_stem and not project_stem:
         return None
 
     # 2. Look up recent KiCad 9/10 project/schematic paths in kicad_common.json
@@ -277,7 +283,6 @@ def resolve_schematic_from_kicad_title(
             data = json.loads(common_json.read_text(encoding="utf-8"))
         except Exception:
             continue
-        # Collect recent project / schematic paths from KiCad's history tables
         for section_key in ("session", "history"):
             section = data.get(section_key)
             if not isinstance(section, dict):
@@ -290,17 +295,34 @@ def resolve_schematic_from_kicad_title(
                         elif isinstance(entry, dict) and isinstance(entry.get("path"), str):
                             candidate_paths.append(Path(entry["path"]))
 
-    stem_lower = stem.lower()
+    sheet_lower = sheet_stem.lower()
+    project_lower = project_stem.lower()
+
+    # Pass 1: Exact sheet match inside matching project directory (handles hierarchical sub-sheets!)
+    seen_dirs: list[Path] = []
     for cand in candidate_paths:
-        # Recent entries may point to `.kicad_pro` or `.kicad_sch`
-        if cand.suffix.lower() == ".kicad_sch" and cand.stem.lower() == stem_lower and cand.is_file():
+        parent = cand.parent
+        if parent not in seen_dirs and parent.is_dir():
+            seen_dirs.append(parent)
+        if cand.suffix.lower() == ".kicad_sch" and cand.stem.lower() == sheet_lower and cand.is_file():
             return cand.resolve()
         if cand.suffix.lower() == ".kicad_pro":
-            sch = cand.with_suffix(".kicad_sch")
-            if sch.stem.lower() == stem_lower and sch.is_file():
-                return sch.resolve()
-            sibling = cand.parent / f"{stem}.kicad_sch"
-            if sibling.is_file():
-                return sibling.resolve()
+            if project_lower and cand.stem.lower() == project_lower:
+                sub = cand.parent / f"{sheet_stem}.kicad_sch"
+                if sub.is_file():
+                    return sub.resolve()
+                root_sch = cand.with_suffix(".kicad_sch")
+                if root_sch.is_file():
+                    return root_sch.resolve()
+
+    # Pass 2: Search sibling `.kicad_sch` files in any recent project directory
+    for proj_dir in seen_dirs:
+        direct_sub = proj_dir / f"{sheet_stem}.kicad_sch"
+        if direct_sub.is_file():
+            return direct_sub.resolve()
+        if project_stem:
+            proj_sch = proj_dir / f"{project_stem}.kicad_sch"
+            if proj_sch.is_file():
+                return proj_sch.resolve()
 
     return None

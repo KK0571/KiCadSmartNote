@@ -253,7 +253,14 @@ class FloatingEditorWindow(QWidget):
         )
 
     def _on_js_commit(self, source: str, theme: str, transparent_bg: bool) -> None:
-        self._finish_edit(source=source, theme=theme, transparent_bg=transparent_bg)
+        # Defer out of the QWebChannel IPC slot so downstream CardRenderer.render()
+        # never runs a nested QEventLoop re-entrantly inside QtWebEngine's IPC dispatcher.
+        QTimer.singleShot(
+            0,
+            lambda s=source, t=theme, bg=transparent_bg: self._finish_edit(
+                source=s, theme=t, transparent_bg=bg
+            ),
+        )
 
     def commit_and_close(self) -> None:
         """Pull current editor state from CodeMirror 6, emit commit, and hide window."""
@@ -279,11 +286,10 @@ class FloatingEditorWindow(QWidget):
             x_mm=self._active_x_mm,
             y_mm=self._active_y_mm,
         )
-        # Emit while we still hold foreground rights so `_focus_hwnd(kicad)` succeeds reliably,
-        # then hide the floating editor cleanly.
         self.hide()
         self._committing = False
-        self.commitRequested.emit(payload)
+        # Emit on the next event-loop tick so hide() settles and QWebChannel is fully unwound
+        QTimer.singleShot(0, lambda p=payload: self.commitRequested.emit(p))
 
     def event(self, event: QEvent) -> bool:
         """Auto-commit and render back to KiCad when the floating editor loses focus."""

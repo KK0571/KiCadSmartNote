@@ -123,6 +123,14 @@ class TestSchematicTitleDiscovery:
         )
         assert r2 == sch_file.resolve()
 
+        # Hierarchical sub-sheet inside the same project (e.g. page 2)
+        sub_sch = proj_dir / "rectifier_phase2_preview.kicad_sch"
+        sub_sch.write_text("(kicad_sch)", encoding="utf-8")
+        r_sub = resolve_schematic_from_kicad_title(
+            "rectifier_phase2_preview [rectifier] — 原理图编辑器", kicad_config_dirs=[cfg_dir]
+        )
+        assert r_sub == sub_sch.resolve()
+
         # Direct full path inside title
         r3 = resolve_schematic_from_kicad_title(f"{sch_file} - Schematic Editor")
         assert r3 == sch_file.resolve()
@@ -138,9 +146,10 @@ class TestSchematicTitleDiscovery:
 
 
 class TestDockedMenuBarAndInstaller:
-    def test_docked_menubar_signals_and_state(self) -> None:
+    def test_docked_menubar_signals_and_draggable_offset_persistence(self, tmp_path: Path) -> None:
         _ensure_app()
-        bar = DockedKiCadMenuBar()
+        prefs = tmp_path / "dock_prefs.json"
+        bar = DockedKiCadMenuBar(prefs_path=prefs)
         try:
             triggered: list[str] = []
             bar.addRequested.connect(lambda: triggered.append("add"))
@@ -151,6 +160,19 @@ class TestDockedMenuBarAndInstaller:
             bar.set_schematic_label("rectifier.kicad_sch")
             bar.set_watch_checked(False)
             assert bar._act_watch.isChecked() is False
+
+            # Custom dragged position offset persists to disk and reloads cleanly
+            bar.set_offset_from_top_right(260, 80)
+            assert bar.offset_from_top_right == (260, 80)
+            assert prefs.is_file()
+
+            bar2 = DockedKiCadMenuBar(prefs_path=prefs)
+            try:
+                assert bar2.offset_from_top_right == (260, 80)
+                bar2.reset_position()
+                assert bar2.offset_from_top_right == (155, 34)
+            finally:
+                bar2.close()
 
             bar.addRequested.emit()
             bar.editSelectedRequested.emit()

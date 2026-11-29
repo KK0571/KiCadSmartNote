@@ -39,12 +39,13 @@ $$H(j\omega) = \frac{1}{1 + j\omega R_{11} C_8}, \quad f_c = \frac{1}{2\pi R_{11
 @pytest.fixture(scope="module")
 def renderer() -> CardRenderer:
     r = CardRenderer(dpr=4.0)
-    # Warm up Chromium font/glyph cache (CJK + KaTeX + GFM table) like a persistent companion app
-    r.render(
-        "### 预热 Warmup\n$$H(j\\omega) = \\frac{1}{1+j\\omega RC}$$\n| A | B |\n|---|---|\n| `1` | 2 |",
-        theme="light",
-        status_text="✓ Synced",
-    )
+    # Warm up Chromium font/glyph cache (CJK + KaTeX bold + GFM table) like a persistent companion app
+    for _ in range(2):
+        r.render(
+            "### 预热 Warmup\n$$H(j\\omega) = \\frac{1}{1+j\\omega RC} = \\mathbf{15.92\\text{ kHz}}$$\n| A | B | C |\n|---|---:|---|\n| `1` | 2.00 | 3 |",
+            theme="light",
+            status_text="✓ Synced",
+        )
     yield r
     r.close()
 

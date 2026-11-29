@@ -379,6 +379,24 @@ class CardRenderer:
             self._wait_ms(15)
             stage_dims = self._run_js_json("window.SmartNoteApp.measureCard()")
 
+        # Last-resort recovery if Chromium's offscreen process was throttled or recycled
+        if not isinstance(stage_dims, dict) or stage_dims.get("width", 0) <= 0:
+            self._load_page()
+            self._current_dpr = None
+            effective_zoom = self._configure_zoom_canvas(
+                scale_dpr, min_css_w=max_width_px + 40, min_css_h=1200
+            )
+            stage_dims = self._run_js_json(
+                f"""(() => {{
+                    const d = window.SmartNoteApp.renderCard({json.dumps(payload)});
+                    window.__snPainted = false;
+                    requestAnimationFrame(() => requestAnimationFrame(() => {{
+                        window.__snPainted = true;
+                    }}));
+                    return d;
+                }})()"""
+            )
+
         if not isinstance(stage_dims, dict) or stage_dims.get("width", 0) <= 0:
             raise RuntimeError("CardRenderer failed to measure rendered DOM card bounds")
 

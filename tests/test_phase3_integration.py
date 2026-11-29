@@ -248,6 +248,10 @@ class TestFloatingEditorAndCli:
 
             # Trigger commit_and_close (same path as blur WindowDeactivate)
             editor.commit_and_close()
+            # Process deferred QTimer.singleShot(0, ...) commit signal
+            loop = QEventLoop()
+            QTimer.singleShot(20, loop.quit)
+            loop.exec()
             assert editor.is_editing is False
             assert len(commits) == 1
             assert commits[0].note_id == "edit-test-uuid"
@@ -256,8 +260,17 @@ class TestFloatingEditorAndCli:
             assert commits[0].x_mm == pytest.approx(120.0)
             assert commits[0].y_mm == pytest.approx(90.0)
 
+            # Verify CardRenderer can render cleanly right inside a commit handler (no QWebChannel deadlock)
+            card, _, eval_res = renderer.render_smartnote(
+                commits[0].source, comps, note_id=commits[0].note_id, theme=commits[0].theme
+            )
+            assert eval_res.ok
+            assert card.width_px > 200 and card.height_px > 100
+
             # Second call while closed must be a no-op (no double commit)
             editor.commit_and_close()
+            QTimer.singleShot(20, loop.quit)
+            loop.exec()
             assert len(commits) == 1
         finally:
             editor.close()

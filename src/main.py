@@ -279,20 +279,30 @@ class SmartNoteCompanion(QObject):
             return self._dock_bar.last_kicad_hwnd
         return 0
 
-    def _try_auto_bind_active_kicad(self) -> bool:
-        win = get_foreground_kicad_window()
-        if win is None:
+    def _try_auto_bind_active_kicad(self, title: str | None = None, *, silent: bool = False) -> bool:
+        resolved_title = title
+        if not resolved_title:
+            win = get_foreground_kicad_window()
+            if win is not None:
+                resolved_title = win.title
+            elif self._dock_bar is not None and self._dock_bar.last_kicad_title:
+                resolved_title = self._dock_bar.last_kicad_title
+        if not resolved_title:
             return False
-        resolved = resolve_schematic_from_kicad_title(win.title)
-        if resolved is not None and resolved != self._schematic_path:
-            self.set_schematic(resolved)
+
+        resolved = resolve_schematic_from_kicad_title(resolved_title)
+        if resolved is not None:
+            if resolved != self._schematic_path:
+                self.set_schematic(resolved, silent=silent)
             return True
         return False
 
     def _ensure_schematic_bound(self) -> bool:
-        if self._schematic_path is not None and self._schematic_path.is_file():
+        # Always prefer the currently active KiCad schematic/sub-sheet automatically
+        # so the user never needs to pick a file manually when clicking "+ 添加".
+        if self._try_auto_bind_active_kicad(silent=True):
             return True
-        if self._try_auto_bind_active_kicad():
+        if self._schematic_path is not None and self._schematic_path.is_file():
             return True
         self.choose_schematic_dialog()
         return self._schematic_path is not None and self._schematic_path.is_file()
@@ -305,6 +315,9 @@ class SmartNoteCompanion(QObject):
         bar.updateAllRequested.connect(lambda: self.recalc_now(force=True))
         bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
         bar.watchToggled.connect(self._on_watch_toggled)
+        bar.kicadTitleChanged.connect(
+            lambda title: self._try_auto_bind_active_kicad(title, silent=True)
+        )
         bar.start_tracking()
         self._dock_bar = bar
 
@@ -384,7 +397,7 @@ class SmartNoteCompanion(QObject):
         if self._tray is not None:
             self._tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3500)
 
-    def set_schematic(self, path: Path | str) -> None:
+    def set_schematic(self, path: Path | str, *, silent: bool = False) -> None:
         resolved = Path(path).resolve()
         if not resolved.is_file():
             raise FileNotFoundError(f"Schematic file not found: {resolved}")
@@ -403,7 +416,10 @@ class SmartNoteCompanion(QObject):
             self._tray.setToolTip(f"KiCad SmartNote — {resolved.name}")
         if self._dock_bar is not None:
             self._dock_bar.set_schematic_label(resolved.name)
-        self._notify("已绑定原理图", f"当前原理图: {resolved.name}")
+        if not silent:
+            self._notify("已绑定原理图", f"当前原理图: {resolved.name}")
+        else:
+            print(f"[SmartNote] 自动绑定当前图纸: {resolved.name}", flush=True)
 
     def choose_schematic_dialog(self) -> None:
         start_dir = str(self._schematic_path.parent) if self._schematic_path else ""

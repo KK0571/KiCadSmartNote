@@ -1,25 +1,33 @@
-"""Docked CAD Menu Bar overlay that attaches cleanly to KiCad 9/10 Schematic Editor.
+"""Draggable Docked CAD Menu Bar overlay that attaches cleanly to KiCad 9/10 Schematic Editor.
 
-Provides native-feeling menu commands directly inside KiCad's schematic window
-(where KiCad 9 does not yet expose an External Plugins menu):
-- Dropdown menu `[ SmartNote ▾ ]` with Add, Edit Selected, Update Selected,
-  Update All, Select Schematic, Auto-Watch toggle, and Hide.
-- One-click quick action buttons `[ + 添加 ]`, `[ ✎ 编辑 ]`, `[ ↻ 更新 ]`.
-- Tracks the foreground KiCad Schematic Editor window geometry automatically and
-  hides whenever KiCad is minimized or unfocused.
+Features:
+- Anchors to the top-right of KiCad's Schematic Editor window by default, and
+  supports dragging via the left `⋮⋮` grip (or bar background) to reposition
+  anywhere inside the KiCad window.
+- Stores the user's custom position as an offset relative to KiCad's top-right
+  corner (persisted across restarts) so moving/resizing KiCad keeps the bar aligned.
+- Automatically emits `kicadTitleChanged(str)` when the user switches sheets or
+  projects in KiCad so SmartNote auto-binds the active `.kicad_sch` seamlessly.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QToolButton, QWidget
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QTimer, Qt, Signal
+from PySide6.QtGui import QAction, QMouseEvent
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QWidget
 
 from kicad_bridge.coord_mapper import WindowRect, get_foreground_kicad_window
 
+_DEFAULT_OFFSET_FROM_RIGHT = 155
+_DEFAULT_OFFSET_FROM_TOP = 34
+_PREFS_PATH = Path.home() / ".kicad_smartnote_dock.json"
+
 
 class DockedKiCadMenuBar(QWidget):
-    """Compact always-on-top toolbar strip docked to KiCad 9/10 Schematic Editor."""
+    """Draggable compact toolbar strip docked to KiCad 9/10 Schematic Editor."""
 
     addRequested = Signal()
     editSelectedRequested = Signal()
@@ -27,11 +35,28 @@ class DockedKiCadMenuBar(QWidget):
     updateAllRequested = Signal()
     selectSchematicRequested = Signal()
     watchToggled = Signal(bool)
+    kicadTitleChanged = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        prefs_path: Path | None = None,
+    ) -> None:
         super().__init__(parent)
         self._enabled = True
         self._last_kicad_window: WindowRect | None = None
+        self._last_title: str = ""
+        self._prefs_path = prefs_path or _PREFS_PATH
+
+        # Offset relative to KiCad window's top-right corner in logical Qt pixels
+        self._offset_from_right: int = _DEFAULT_OFFSET_FROM_RIGHT
+        self._offset_from_top: int = _DEFAULT_OFFSET_FROM_TOP
+        self._load_offset_prefs()
+
+        # Drag state
+        self._dragging: bool = False
+        self._drag_start_global: QPoint = QPoint()
+        self._drag_start_pos: QPoint = QPoint()
 
         self.setWindowFlags(
             Qt.WindowType.Tool
@@ -47,6 +72,11 @@ class DockedKiCadMenuBar(QWidget):
                 background: #f1f5f9;
                 border: 1px solid #94a3b8;
                 border-radius: 5px;
+            }
+            QLabel#SnDragGrip {
+                color: #64748b;
+                font-size: 12px;
+                padding: 0 3px 0 2px;
             }
             QToolButton, QPushButton {
                 background: transparent;
@@ -78,6 +108,13 @@ class DockedKiCadMenuBar(QWidget):
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(3)
 
+        # Left drag grip for easy repositioning
+        self._grip = QLabel("⋮⋮", self)
+        self._grip.setObjectName("SnDragGrip")
+        self._grip.setCursor(Qt.CursorShape.SizeAllCursor)
+        self._grip.setToolTip("按住拖动可调整 SmartNote 菜单条位置")
+        layout.addWidget(self._grip)
+
         # Primary dropdown menu button
         self._menu_btn = QToolButton(self)
         self._menu_btn.setObjectName("SnMenuBtn")
@@ -85,7 +122,7 @@ class DockedKiCadMenuBar(QWidget):
         self._menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
         menu = QMenu(self._menu_btn)
-        self._act_sch = QAction("未绑定图纸", menu)
+        self._act_sch = QAction("自动跟随当前图纸", menu)
         self._act_sch.setEnabled(False)
         menu.addAction(self._act_sch)
         menu.addSeparator()
@@ -107,7 +144,7 @@ class DockedKiCadMenuBar(QWidget):
         menu.addAction(act_upd_all)
 
         menu.addSeparator()
-        act_bind = QAction("📂 选择/切换原理图 (.kicad_sch)...", menu)
+        act_bind = QAction("📂 手动指定原理图 (.kicad_sch)...", menu)
         act_bind.triggered.connect(self.selectSchematicRequested.emit)
         menu.addAction(act_bind)
 
@@ -118,6 +155,10 @@ class DockedKiCadMenuBar(QWidget):
         menu.addAction(self._act_watch)
 
         menu.addSeparator()
+        act_reset = QAction("重置菜单条到右上角", menu)
+        act_reset.triggered.connect(self.reset_position)
+        menu.addAction(act_reset)
+
         act_hide = QAction("隐藏顶部菜单条（保留托盘）", menu)
         act_hide.triggered.connect(lambda: self.set_dock_enabled(False))
         menu.addAction(act_hide)
@@ -127,7 +168,7 @@ class DockedKiCadMenuBar(QWidget):
 
         # Quick one-click buttons right beside the menu
         btn_add = QPushButton("+ 添加", self)
-        btn_add.setToolTip("添加新的 SmartNote 卡片到图纸 (Alt+N)")
+        btn_add.setToolTip("自动绑定当前图纸并添加 SmartNote 卡片 (Alt+N)")
         btn_add.clicked.connect(self.addRequested.emit)
         layout.addWidget(btn_add)
 
@@ -152,6 +193,92 @@ class DockedKiCadMenuBar(QWidget):
     def last_kicad_hwnd(self) -> int:
         return self._last_kicad_window.hwnd if self._last_kicad_window else 0
 
+    @property
+    def last_kicad_title(self) -> str:
+        return self._last_kicad_window.title if self._last_kicad_window else ""
+
+    @property
+    def offset_from_top_right(self) -> tuple[int, int]:
+        return (self._offset_from_right, self._offset_from_top)
+
+    def _load_offset_prefs(self) -> None:
+        try:
+            if self._prefs_path.is_file():
+                data = json.loads(self._prefs_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    self._offset_from_right = int(
+                        data.get("offset_from_right", _DEFAULT_OFFSET_FROM_RIGHT)
+                    )
+                    self._offset_from_top = int(
+                        data.get("offset_from_top", _DEFAULT_OFFSET_FROM_TOP)
+                    )
+        except Exception:
+            pass
+
+    def _save_offset_prefs(self) -> None:
+        try:
+            self._prefs_path.write_text(
+                json.dumps(
+                    {
+                        "offset_from_right": self._offset_from_right,
+                        "offset_from_top": self._offset_from_top,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def reset_position(self) -> None:
+        """Snap the docked menu bar back to KiCad's upper-right default spot."""
+        self._offset_from_right = _DEFAULT_OFFSET_FROM_RIGHT
+        self._offset_from_top = _DEFAULT_OFFSET_FROM_TOP
+        self._save_offset_prefs()
+        self._sync_to_kicad_window()
+
+    def set_offset_from_top_right(self, offset_right: int, offset_top: int) -> None:
+        self._offset_from_right = int(offset_right)
+        self._offset_from_top = int(offset_top)
+        self._save_offset_prefs()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._drag_start_global = event.globalPosition().toPoint()
+            self._drag_start_pos = self.pos()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and (event.buttons() & Qt.MouseButton.LeftButton):
+            delta = event.globalPosition().toPoint() - self._drag_start_global
+            new_pos = self._drag_start_pos + delta
+            self.move(new_pos)
+            self._update_offset_from_current_pos()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self._update_offset_from_current_pos()
+            self._save_offset_prefs()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _update_offset_from_current_pos(self) -> None:
+        if self._last_kicad_window is None:
+            return
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        win_right_logical = int(round(self._last_kicad_window.right / dpr))
+        win_top_logical = int(round(self._last_kicad_window.top / dpr))
+        self._offset_from_right = win_right_logical - self.width() - self.x()
+        self._offset_from_top = self.y() - win_top_logical
+
     def start_tracking(self) -> None:
         self._track_timer.start()
 
@@ -167,7 +294,7 @@ class DockedKiCadMenuBar(QWidget):
             self._sync_to_kicad_window()
 
     def set_schematic_label(self, label: str) -> None:
-        self._act_sch.setText(f"图纸: {label}")
+        self._act_sch.setText(f"当前图纸: {label}")
 
     def set_watch_checked(self, checked: bool) -> None:
         self._act_watch.blockSignals(True)
@@ -175,6 +302,8 @@ class DockedKiCadMenuBar(QWidget):
         self._act_watch.blockSignals(False)
 
     def _sync_to_kicad_window(self) -> None:
+        if self._dragging:
+            return
         if not self._enabled:
             if self.isVisible():
                 self.hide()
@@ -182,20 +311,30 @@ class DockedKiCadMenuBar(QWidget):
 
         win = get_foreground_kicad_window()
         if win is None:
-            # Keep visible while user interacts with our own dropdown menu
             if not self._menu_btn.menu().isVisible() and not self.underMouse():
                 if self.isVisible():
                     self.hide()
             return
 
         self._last_kicad_window = win
-        # Position neatly along the upper-right of KiCad's toolbar strip (avoiding window min/max/close buttons)
+        if win.title != self._last_title:
+            self._last_title = win.title
+            self.kicadTitleChanged.emit(win.title)
+
         self.adjustSize()
         dpr = max(1.0, float(self.devicePixelRatioF()))
+        win_left_logical = int(round(win.left / dpr))
         win_right_logical = int(round(win.right / dpr))
         win_top_logical = int(round(win.top / dpr))
-        x = max(0, win_right_logical - self.width() - 155)
-        y = max(0, win_top_logical + 34)
+        win_bottom_logical = int(round(win.bottom / dpr))
+
+        x = win_right_logical - self.width() - self._offset_from_right
+        y = win_top_logical + self._offset_from_top
+
+        # Keep inside KiCad's window bounds so resizing smaller never pushes bar off-window
+        x = max(win_left_logical + 8, min(x, win_right_logical - self.width() - 8))
+        y = max(win_top_logical + 4, min(y, win_bottom_logical - self.height() - 8))
+
         if self.x() != x or self.y() != y:
             self.move(x, y)
         if not self.isVisible():
