@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KiCad SmartNote</title>
+  <!-- 100% Local Offline Vendor Assets (Zero External CDN Dependencies) -->
+  <link rel="stylesheet" href="vendor/katex.min.css" />
+  <link rel="stylesheet" href="cad_theme.css" />
+</head>
+<body data-mode="render" data-theme="light">
+  <!-- Offscreen High-DPI Render Stage -->
+  <div id="sn-render-stage">
+    <article id="sn-card-root" class="sn-card" data-bg="solid">
+      <div id="sn-error-corner" class="sn-badge-error" style="display: none;"></div>
+      <div id="sn-card-body" class="sn-card-body"></div>
+      <footer id="sn-card-footer" class="sn-card-footer"></footer>
+    </article>
+  </div>
+
+  <!-- Interactive Floating Editor Shell (CodeMirror 6 + Live Preview) -->
+  <div id="sn-editor-shell">
+    <header class="sn-toolbar">
+      <span class="sn-toolbar-title">KiCad SmartNote · 实时参数化图注</span>
+      <div class="sn-toolbar-actions">
+        <span class="sn-shortcut-hint">@ / {{ 补全位号 · Ctrl+Enter / 失焦渲染</span>
+        <button id="sn-bg-toggle" class="sn-btn" type="button">白底</button>
+        <button id="sn-theme-toggle" class="sn-btn" type="button">暗色</button>
+        <button id="sn-commit-btn" class="sn-btn" type="button">完成渲染</button>
+      </div>
+    </header>
+    <main class="sn-workspace">
+      <section class="sn-editor-pane">
+        <div id="sn-cm-container"></div>
+      </section>
+      <section class="sn-preview-pane">
+        <article id="sn-preview-card" class="sn-card" data-bg="solid">
+          <div id="sn-preview-error-corner" class="sn-badge-error" style="display: none;"></div>
+          <div id="sn-preview-body" class="sn-card-body"></div>
+          <footer id="sn-preview-footer" class="sn-card-footer"></footer>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script src="vendor/marked.min.js"></script>
+  <script src="vendor/katex.min.js"></script>
+  <script src="vendor/codemirror6.bundle.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

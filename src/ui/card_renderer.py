@@ -1,0 +1,435 @@
+"""High-DPI (4x / ~384 DPI) offline transparent PNG card renderer powered by Qt WebEngine.
+
+Renders Markdown + GFM Tables + KaTeX math using 100% local vendor assets
+(`editor.html`, `cad_theme.css`, `renderer.js`, `vendor/*`) with zero CDN
+dependencies, computes exact KiCad schematic scale factors matching KiCad's
+native 1.27 mm (50 mil) annotation font height, and embeds SmartNote JSON
+metadata inside the output PNG's `tEXt` chunk.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import struct
+import time
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+# Disable ClearType RGB subpixel AA on transparent Chromium backing stores so
+# high-DPI transparent PNG glyphs are razor-sharp grayscale AA with zero color fringe.
+_existing_flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+if "--disable-lcd-text" not in _existing_flags:
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
+        f"{_existing_flags} --disable-lcd-text".strip()
+    )
+
+from PySide6.QtCore import (  # noqa: E402
+    QEventLoop,
+    QRect,
+    QTimer,
+    Qt,
+    QUrl,
+)
+from PySide6.QtGui import QColor, QImage  # noqa: E402
+from PySide6.QtWebEngineCore import QWebEngineSettings  # noqa: E402
+from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from engine.evaluator import ComponentInfo, TemplateResult, render_template  # noqa: E402
+from kicad_bridge.sexpr_parser import (  # noqa: E402
+    PNG_SIGNATURE,
+    SMARTNOTE_PNG_KEYWORD,
+    SmartNoteMeta,
+    build_png_chunk,
+)
+
+WEB_ASSETS_DIR = Path(__file__).parent / "web_assets"
+EDITOR_HTML_PATH = WEB_ASSETS_DIR / "editor.html"
+
+# KiCad schematic (image ...) nodes default to 300 DPI at (scale 1.0)
+KICAD_IMAGE_BASE_DPI = 300.0
+CSS_BASE_DPI = 96.0
+
+
+def compute_kicad_scale(
+    *,
+    dpr: float = 4.0,
+    font_size_px: float = 14.0,
+    target_cap_height_mm: float = 1.27,
+    cap_height_ratio: float = 0.72,
+) -> float:
+    """Compute KiCad `(image (scale ...))` so card body text matches KiCad's 1.27mm label size."""
+    css_cap_px = font_size_px * cap_height_ratio
+    png_cap_px = css_cap_px * dpr
+    mm_at_scale_1 = (png_cap_px / KICAD_IMAGE_BASE_DPI) * 25.4
+    return target_cap_height_mm / mm_at_scale_1
+
+
+def compute_physical_size_mm(
+    width_px: int,
+    height_px: int,
+    kicad_scale: float,
+) -> tuple[float, float]:
+    """Return `(width_mm, height_mm)` of an image rendered in KiCad at `kicad_scale`."""
+    factor = (25.4 / KICAD_IMAGE_BASE_DPI) * kicad_scale
+    return width_px * factor, height_px * factor
+
+
+@dataclass(frozen=True)
+class RenderedCard:
+    """Output of the offscreen 4x transparent PNG card renderer."""
+
+    png_bytes: bytes
+    width_px: int
+    height_px: int
+    css_width: int
+    css_height: int
+    dpr: float
+    dpi: int
+    kicad_scale: float
+    width_mm: float
+    height_mm: float
+    render_time_ms: float
+
+
+def _encode_qimage_png_fast(
+    image: QImage,
+    meta: SmartNoteMeta | None = None,
+) -> bytes:
+    """Fast lossless RGBA PNG encoder using C-speed zlib(level=1), optionally injecting SmartNote tEXt."""
+    rgba_img = (
+        image
+        if image.format() == QImage.Format.Format_RGBA8888
+        else image.convertToFormat(QImage.Format.Format_RGBA8888)
+    )
+    w, h = rgba_img.width(), rgba_img.height()
+    row_bytes = w * 4
+    bpl = rgba_img.bytesPerLine()
+    raw_buf = bytes(rgba_img.constBits())
+
+    if bpl == row_bytes:
+        scanlines = b"\x00" + b"\x00".join(
+            raw_buf[i : i + row_bytes] for i in range(0, h * row_bytes, row_bytes)
+        )
+    else:
+        scanlines = b"".join(
+            b"\x00" + raw_buf[y * bpl : y * bpl + row_bytes] for y in range(h)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    idat = zlib.compress(scanlines, level=1)
+
+    parts = [
+        PNG_SIGNATURE,
+        build_png_chunk(b"IHDR", ihdr),
+        build_png_chunk(b"IDAT", idat),
+    ]
+    if meta is not None:
+        payload_json = json.dumps(
+            meta.to_dict(), ensure_ascii=True, separators=(",", ":")
+        ).encode("ascii")
+        parts.append(
+            build_png_chunk(
+                b"tEXt", SMARTNOTE_PNG_KEYWORD.encode("latin-1") + b"\x00" + payload_json
+            )
+        )
+    parts.append(build_png_chunk(b"IEND", b""))
+    return b"".join(parts)
+
+
+def _ensure_qapp() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
+        app = QApplication([])
+    assert isinstance(app, QApplication)
+    return app
+
+
+class CardRenderer:
+    """Persistent offscreen QWebEngineView renderer for fast (<150ms) 4x transparent PNG export.
+
+    Uses a frameless non-activating Tool window positioned far off-screen with
+    compensating Chromium zoom (`target_dpr / screen_dpr`) so physical output
+    resolution is strictly `target_dpr` (4x / 384 DPI) across all Windows display
+    scaling settings (100%, 125%, 150%, 200%) without per-render viewport churn.
+    """
+
+    def __init__(self, html_path: Path | None = None, dpr: float = 4.0) -> None:
+        self._app = _ensure_qapp()
+        self._html_path = html_path or EDITOR_HTML_PATH
+        if not self._html_path.is_file():
+            raise FileNotFoundError(f"Offline editor.html not found: {self._html_path}")
+
+        self._default_dpr = float(dpr)
+        self._current_dpr: float | None = None
+        self._view = QWebEngineView()
+        self._view.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self._view.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._view.setStyleSheet("background: transparent;")
+
+        page = self._view.page()
+        page.setBackgroundColor(QColor(0, 0, 0, 0))
+
+        settings = page.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.ShowScrollBars, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
+
+        # Position far off-screen so Chromium composites live GPU frames invisibly
+        self._view.move(-20_000, -20_000)
+        self._view.resize(1600, 1200)
+        self._view.show()
+
+        self._load_page()
+        self._configure_zoom_canvas(self._default_dpr, min_css_w=720, min_css_h=900)
+
+    def _load_page(self) -> None:
+        loop = QEventLoop()
+        load_ok = [False]
+
+        def _on_loaded(ok: bool) -> None:
+            load_ok[0] = ok
+            loop.quit()
+
+        self._view.loadFinished.connect(_on_loaded)
+        self._view.load(QUrl.fromLocalFile(str(self._html_path.resolve())))
+
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        timer.start(10_000)
+        loop.exec()
+        timer.stop()
+
+        if not load_ok[0]:
+            raise RuntimeError(f"Failed to load offline renderer page: {self._html_path}")
+
+        self._run_js("window.SmartNoteApp.setMode('render');")
+        self._wait_fonts_ready()
+
+    def _configure_zoom_canvas(self, target_dpr: float, min_css_w: int, min_css_h: int) -> float:
+        """Keep Chromium zoom fixed at `target_dpr / screen_dpr` and ensure canvas fits the card."""
+        screen_dpr = max(1.0, float(self._view.devicePixelRatioF()))
+        effective_zoom = target_dpr / screen_dpr
+        if self._current_dpr != target_dpr:
+            self._view.setZoomFactor(effective_zoom)
+            self._current_dpr = target_dpr
+
+        need_w = int(math.ceil(min_css_w * effective_zoom))
+        need_h = int(math.ceil(min_css_h * effective_zoom))
+        if self._view.width() < need_w or self._view.height() < need_h:
+            self._view.resize(max(self._view.width(), need_w), max(self._view.height(), need_h))
+        return effective_zoom
+
+    def _run_js(self, script: str, timeout_ms: int = 5000) -> Any:
+        loop = QEventLoop()
+        result: list[Any] = [None]
+
+        def _cb(value: Any) -> None:
+            result[0] = value
+            loop.quit()
+
+        self._view.page().runJavaScript(script, _cb)
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        timer.start(timeout_ms)
+        loop.exec()
+        timer.stop()
+        return result[0]
+
+    def _run_js_json(self, expr: str, timeout_ms: int = 5000) -> Any:
+        """Evaluate a JS expression and safely marshal structured results back via JSON."""
+        raw = self._run_js(f"JSON.stringify({expr})", timeout_ms=timeout_ms)
+        if isinstance(raw, str) and raw:
+            return json.loads(raw)
+        return None
+
+    def _wait_fonts_ready(self) -> None:
+        deadline = time.perf_counter() + 2.0
+        while time.perf_counter() < deadline:
+            ready = self._run_js("(!document.fonts || document.fonts.status === 'loaded')")
+            if ready:
+                break
+            self._wait_ms(15)
+
+    def _wait_ms(self, ms: int) -> None:
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec()
+
+    def _wait_painted(self, timeout_ms: int = 500) -> None:
+        """Wait for Chromium's 2x requestAnimationFrame paint fence + compositor commit."""
+        deadline = time.perf_counter() + (timeout_ms / 1000.0)
+        while time.perf_counter() < deadline:
+            if self._run_js("window.__snPainted === true"):
+                break
+            self._wait_ms(4)
+        # Allow one compositor swap to commit the painted Chromium texture to Qt
+        self._wait_ms(18)
+
+    def verify_offline_assets(self) -> dict[str, Any]:
+        """Verify Marked, KaTeX, and CodeMirror 6 loaded cleanly from local disk."""
+        info = self._run_js_json("window.SmartNoteApp.measureCard()")
+        return dict(info or {})
+
+    def render(
+        self,
+        markdown: str,
+        *,
+        theme: str = "light",
+        transparent_bg: bool = False,
+        status_type: str = "synced",
+        status_text: str = "",
+        error_badge: str = "",
+        dpr: float | None = None,
+        max_width_px: int = 680,
+        target_cap_height_mm: float = 1.27,
+        meta: SmartNoteMeta | None = None,
+    ) -> RenderedCard:
+        """Render evaluated Markdown + KaTeX into a crisp 4x transparent PNG."""
+        t0 = time.perf_counter()
+        scale_dpr = float(dpr if dpr is not None else self._default_dpr)
+        effective_zoom = self._configure_zoom_canvas(
+            scale_dpr, min_css_w=max_width_px + 40, min_css_h=900
+        )
+
+        payload = {
+            "markdown": markdown,
+            "theme": theme,
+            "transparentBg": transparent_bg,
+            "statusType": status_type,
+            "statusText": status_text,
+            "errorBadge": error_badge,
+            "maxWidthPx": max_width_px,
+        }
+
+        stage_dims = self._run_js_json(
+            f"""(() => {{
+                const d = window.SmartNoteApp.renderCard({json.dumps(payload)});
+                window.__snPainted = false;
+                requestAnimationFrame(() => requestAnimationFrame(() => {{
+                    window.__snPainted = true;
+                }}));
+                return d;
+            }})()"""
+        ) or {}
+        css_w = max(1, int(math.ceil(float(stage_dims.get("width", 240)))))
+        css_h = max(1, int(math.ceil(float(stage_dims.get("height", 80)))))
+
+        # Expand canvas only if a very tall card exceeds current offscreen buffer height
+        effective_zoom = self._configure_zoom_canvas(
+            scale_dpr, min_css_w=css_w + 16, min_css_h=css_h + 16
+        )
+        self._wait_painted()
+
+        logical_w = max(1, int(math.ceil(css_w * effective_zoom)))
+        logical_h = max(1, int(math.ceil(css_h * effective_zoom)))
+        target_w = max(1, int(round(css_w * scale_dpr)))
+        target_h = max(1, int(round(css_h * scale_dpr)))
+
+        pixmap = self._view.grab(QRect(0, 0, logical_w, logical_h))
+        image: QImage = pixmap.toImage()
+        if image.width() > target_w or image.height() > target_h:
+            image = image.copy(0, 0, min(target_w, image.width()), min(target_h, image.height()))
+
+        png_bytes = _encode_qimage_png_fast(image, meta=meta)
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        kicad_scale = compute_kicad_scale(
+            dpr=scale_dpr,
+            font_size_px=14.0,
+            target_cap_height_mm=target_cap_height_mm,
+        )
+        width_mm, height_mm = compute_physical_size_mm(image.width(), image.height(), kicad_scale)
+
+        return RenderedCard(
+            png_bytes=png_bytes,
+            width_px=image.width(),
+            height_px=image.height(),
+            css_width=css_w,
+            css_height=css_h,
+            dpr=scale_dpr,
+            dpi=int(round(CSS_BASE_DPI * scale_dpr)),
+            kicad_scale=kicad_scale,
+            width_mm=width_mm,
+            height_mm=height_mm,
+            render_time_ms=elapsed_ms,
+        )
+
+    def render_smartnote(
+        self,
+        source: str,
+        components: Mapping[str, ComponentInfo],
+        *,
+        note_id: str = "",
+        theme: str = "light",
+        transparent_bg: bool = False,
+        dpr: float | None = None,
+        max_width_px: int = 680,
+        show_status: bool = True,
+        changed_refs: list[str] | None = None,
+    ) -> tuple[RenderedCard, SmartNoteMeta, TemplateResult]:
+        """Full Phase 1 + Phase 2 pipeline: evaluate expressions -> render 4x PNG -> embed tEXt meta."""
+        eval_res = render_template(source, components)
+        scale_dpr = float(dpr if dpr is not None else self._default_dpr)
+
+        if not eval_res.ok:
+            status_type = "error"
+            status_text = f"⚠ {len(eval_res.errors)} Error(s)" if show_status else ""
+            error_badge = eval_res.errors[0]
+            meta_status = "error"
+        elif changed_refs:
+            status_type = "stale"
+            status_text = f"⚠ {', '.join(changed_refs)} Changed" if show_status else ""
+            error_badge = ""
+            meta_status = "stale"
+        else:
+            status_type = "synced"
+            status_text = "✓ Synced" if show_status else ""
+            error_badge = ""
+            meta_status = "synced"
+
+        meta = SmartNoteMeta(
+            note_id=note_id,
+            source=source,
+            theme=theme,
+            dpi=int(round(CSS_BASE_DPI * scale_dpr)),
+            referenced_refs=list(eval_res.referenced_refs),
+            last_values={
+                ref: components[ref].value
+                for ref in eval_res.referenced_refs
+                if ref in components
+            },
+            status=meta_status,
+            errors=list(eval_res.errors),
+        )
+
+        rendered = self.render(
+            eval_res.rendered,
+            theme=theme,
+            transparent_bg=transparent_bg,
+            status_type=status_type,
+            status_text=status_text,
+            error_badge=error_badge,
+            dpr=scale_dpr,
+            max_width_px=max_width_px,
+            meta=meta,
+        )
+        return rendered, meta, eval_res
+
+    def close(self) -> None:
+        """Release the offscreen QWebEngineView cleanly."""
+        self._view.close()
+        self._view.deleteLater()
+        self._app.processEvents()

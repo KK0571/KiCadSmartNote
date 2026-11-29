@@ -1,0 +1,499 @@
+/* ==========================================================================
+   KiCad SmartNote — CAD Engineering Card & Floating Editor Stylesheet
+   Designed for crisp 4x (384+ DPI) rasterization and 1:1 visual harmony with
+   KiCad 9/10 1.27mm (50 mil) schematic annotations.
+   ========================================================================== */
+
+:root {
+  --sn-font-sans: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  --sn-font-mono: "Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New", monospace;
+  --sn-base-font-size: 14px;
+  --sn-card-radius: 6px;
+
+  /* Light CAD Schematic Theme (Default) — Opaque surface tints prevent ClearType alpha halos */
+  --sn-card-bg: #ffffff;
+  --sn-card-bg-transparent: rgba(255, 255, 255, 0.0);
+  --sn-card-border: #94a3b8;
+  --sn-card-shadow: none;
+  --sn-text: #1e293b;
+  --sn-heading: #0f172a;
+  --sn-muted: #64748b;
+  --sn-rule: #cbd5e1;
+  --sn-math: #1e3a8a;
+  --sn-math-bg: #f4f7fc;
+  --sn-math-accent: #1e3a8a;
+  --sn-code-bg: #f1f5f9;
+  --sn-code-border: #cbd5e1;
+  --sn-code-text: #0f172a;
+  --sn-quote-bg: #f5f8ff;
+  --sn-quote-border: #2563eb;
+  --sn-table-border: #94a3b8;
+  --sn-table-header-bg: #e2e8f0;
+  --sn-table-header-border: #475569;
+  --sn-table-zebra: #f8fafc;
+  --sn-status-synced-bg: #ecfdf5;
+  --sn-status-synced-fg: #15803d;
+  --sn-status-stale-bg: #fffbeb;
+  --sn-status-stale-fg: #b45309;
+  --sn-status-err-bg: #fef2f2;
+  --sn-status-err-fg: #b91c1c;
+  --sn-error-pill-bg: #dc2626;
+  --sn-error-pill-fg: #ffffff;
+
+  /* Editor chrome (Light) */
+  --sn-editor-shell-bg: #f8fafc;
+  --sn-editor-pane-bg: #ffffff;
+  --sn-editor-toolbar-bg: #eef2f6;
+}
+
+[data-theme="dark"] {
+  --sn-card-bg: #161b22;
+  --sn-card-bg-transparent: rgba(22, 27, 34, 0.0);
+  --sn-card-border: #475569;
+  --sn-card-shadow: none;
+  --sn-text: #e2e8f0;
+  --sn-heading: #f8fafc;
+  --sn-muted: #94a3b8;
+  --sn-rule: #334155;
+  --sn-math: #93c5fd;
+  --sn-math-bg: #1a2438;
+  --sn-math-accent: #60a5fa;
+  --sn-code-bg: #1e293b;
+  --sn-code-border: #334155;
+  --sn-code-text: #f1f5f9;
+  --sn-quote-bg: #192336;
+  --sn-quote-border: #60a5fa;
+  --sn-table-border: #475569;
+  --sn-table-header-bg: #1e293b;
+  --sn-table-header-border: #64748b;
+  --sn-table-zebra: #1c2432;
+  --sn-status-synced-bg: #132a20;
+  --sn-status-synced-fg: #4ade80;
+  --sn-status-stale-bg: #2e2310;
+  --sn-status-stale-fg: #fbbf24;
+  --sn-status-err-bg: #31171a;
+  --sn-status-err-fg: #f87171;
+  --sn-error-pill-bg: #ef4444;
+  --sn-error-pill-fg: #ffffff;
+
+  /* Editor chrome (Dark) */
+  --sn-editor-shell-bg: #0f172a;
+  --sn-editor-pane-bg: #161b22;
+  --sn-editor-toolbar-bg: #1e293b;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-family: var(--sn-font-sans);
+  font-size: var(--sn-base-font-size);
+  line-height: 1.48;
+  color: var(--sn-text);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+}
+
+/* ==========================================================================
+   Mode Switching: Render-Only (Offscreen PNG Capture) vs Interactive Editor
+   ========================================================================== */
+
+body[data-mode="render"] {
+  overflow: hidden;
+  display: inline-block;
+  background: transparent !important;
+}
+
+body[data-mode="render"] #sn-editor-shell {
+  display: none !important;
+}
+
+body[data-mode="render"] #sn-render-stage {
+  display: inline-block;
+  padding: 2px;
+  background: transparent;
+}
+
+body[data-mode="editor"] {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--sn-editor-shell-bg);
+}
+
+body[data-mode="editor"] #sn-render-stage {
+  display: none !important;
+}
+
+/* ==========================================================================
+   SmartNote Engineering Card Styling (Shared by Preview & PNG Export)
+   ========================================================================== */
+
+.sn-card {
+  position: relative;
+  display: inline-block;
+  min-width: 220px;
+  max-width: 680px;
+  padding: 12px 16px 14px 16px;
+  background: var(--sn-card-bg);
+  border: 1px solid var(--sn-card-border);
+  border-radius: var(--sn-card-radius);
+  box-shadow: var(--sn-card-shadow);
+  color: var(--sn-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sn-card[data-bg="transparent"] {
+  background: var(--sn-card-bg-transparent);
+  box-shadow: none;
+}
+
+/* Top-right prominent red error corner badge (PRD 2.4) */
+.sn-badge-error {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: var(--sn-error-pill-bg);
+  color: var(--sn-error-pill-fg);
+  font-family: var(--sn-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.sn-card.has-error-badge .sn-card-body > :first-child {
+  padding-right: 130px;
+}
+
+/* Typography inside card */
+.sn-card-body > :first-child {
+  margin-top: 0;
+}
+
+.sn-card-body > :last-child {
+  margin-bottom: 0;
+}
+
+.sn-card-body h1,
+.sn-card-body h2,
+.sn-card-body h3,
+.sn-card-body h4 {
+  color: var(--sn-heading);
+  font-weight: 700;
+  line-height: 1.28;
+  margin: 0.7em 0 0.4em 0;
+}
+
+.sn-card-body h1 {
+  font-size: 1.28em;
+  padding-bottom: 4px;
+  border-bottom: 1.5px solid var(--sn-rule);
+}
+
+.sn-card-body h2 {
+  font-size: 1.16em;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--sn-rule);
+}
+
+.sn-card-body h3 {
+  font-size: 1.07em;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--sn-rule);
+}
+
+.sn-card-body h4 {
+  font-size: 1.0em;
+}
+
+.sn-card-body p {
+  margin: 0.42em 0;
+}
+
+.sn-card-body ul,
+.sn-card-body ol {
+  margin: 0.38em 0;
+  padding-left: 1.35em;
+}
+
+.sn-card-body li {
+  margin: 0.2em 0;
+}
+
+.sn-card-body strong {
+  color: var(--sn-heading);
+  font-weight: 700;
+}
+
+.sn-card-body code {
+  font-family: var(--sn-font-mono);
+  font-size: 0.9em;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--sn-code-bg);
+  border: 1px solid var(--sn-code-border);
+  color: var(--sn-code-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sn-card-body pre {
+  margin: 0.5em 0;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--sn-code-bg);
+  border: 1px solid var(--sn-code-border);
+  overflow-x: auto;
+}
+
+.sn-card-body pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.sn-card-body blockquote {
+  margin: 0.5em 0;
+  padding: 5px 10px;
+  border-left: 3px solid var(--sn-quote-border);
+  background: var(--sn-quote-bg);
+  border-radius: 0 3px 3px 0;
+  color: var(--sn-text);
+}
+
+.sn-card-body blockquote > :first-child {
+  margin-top: 0;
+}
+
+.sn-card-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.sn-card-body hr {
+  border: none;
+  border-top: 1px solid var(--sn-rule);
+  margin: 0.65em 0;
+}
+
+/* KaTeX Engineering Math Styling (Navy highlight on light CAD sheet) */
+.sn-card-body .katex {
+  color: var(--sn-math);
+  font-size: 1.04em;
+}
+
+.sn-card-body .sn-math-block {
+  margin: 0.5em 0;
+  padding: 6px 10px;
+  background: var(--sn-math-bg);
+  border-left: 2.5px solid var(--sn-math-accent);
+  border-radius: 0 4px 4px 0;
+  overflow-x: auto;
+}
+
+.sn-card-body .sn-math-block .katex-display {
+  margin: 0;
+}
+
+/* GFM Engineering Tables — Tabular Monospace Alignment, Crisp Thin Borders */
+.sn-card-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.55em 0;
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--sn-table-border);
+}
+
+.sn-card-body thead th {
+  background: var(--sn-table-header-bg);
+  color: var(--sn-heading);
+  font-weight: 700;
+  text-align: left;
+  padding: 5px 9px;
+  border: 1px solid var(--sn-table-border);
+  border-bottom: 1.5px solid var(--sn-table-header-border);
+  white-space: nowrap;
+}
+
+.sn-card-body tbody td {
+  padding: 4px 9px;
+  border: 1px solid var(--sn-table-border);
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+
+.sn-card-body tbody tr:nth-child(even) {
+  background: var(--sn-table-zebra);
+}
+
+.sn-card-body td[align="right"],
+.sn-card-body th[align="right"] {
+  text-align: right;
+  font-family: var(--sn-font-mono);
+}
+
+.sn-card-body td[align="center"],
+.sn-card-body th[align="center"] {
+  text-align: center;
+}
+
+/* Inline evaluation error highlight inside body text */
+.sn-inline-error {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--sn-status-err-bg);
+  color: var(--sn-status-err-fg);
+  font-family: var(--sn-font-mono);
+  font-size: 0.88em;
+  font-weight: 700;
+}
+
+/* Footer with bottom-right sync status micro-badge (PRD 2.1) */
+.sn-card-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--sn-rule);
+}
+
+.sn-card-footer:empty {
+  display: none;
+}
+
+.sn-badge-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-family: var(--sn-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.sn-badge-status.synced {
+  background: var(--sn-status-synced-bg);
+  color: var(--sn-status-synced-fg);
+}
+
+.sn-badge-status.stale {
+  background: var(--sn-status-stale-bg);
+  color: var(--sn-status-stale-fg);
+}
+
+.sn-badge-status.error {
+  background: var(--sn-status-err-bg);
+  color: var(--sn-status-err-fg);
+}
+
+/* ==========================================================================
+   Interactive Floating Editor Layout (Phase 2/3)
+   ========================================================================== */
+
+#sn-editor-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--sn-card-border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--sn-editor-shell-bg);
+}
+
+.sn-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: var(--sn-editor-toolbar-bg);
+  border-bottom: 1px solid var(--sn-rule);
+  font-size: 12px;
+  user-select: none;
+}
+
+.sn-toolbar-title {
+  font-weight: 700;
+  color: var(--sn-heading);
+}
+
+.sn-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sn-btn {
+  padding: 3px 8px;
+  border: 1px solid var(--sn-card-border);
+  border-radius: 4px;
+  background: var(--sn-editor-pane-bg);
+  color: var(--sn-text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.sn-btn:hover {
+  border-color: var(--sn-math-accent);
+}
+
+.sn-shortcut-hint {
+  color: var(--sn-muted);
+  font-size: 11px;
+  font-family: var(--sn-font-mono);
+}
+
+.sn-workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: 0;
+}
+
+.sn-editor-pane {
+  border-right: 1px solid var(--sn-rule);
+  background: var(--sn-editor-pane-bg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+#sn-cm-container {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+#sn-cm-container .cm-editor {
+  height: 100%;
+  font-family: var(--sn-font-mono);
+  font-size: 13px;
+}
+
+#sn-cm-container .cm-focused {
+  outline: none;
+}
+
+.sn-preview-pane {
+  padding: 12px;
+  overflow: auto;
+  background: var(--sn-editor-shell-bg);
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
