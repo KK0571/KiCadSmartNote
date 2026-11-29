@@ -137,13 +137,14 @@ def format_smartnote_for_clipboard(
     y: float,
     scale: float,
     png_bytes: bytes,
-    wrap_kicad_sch: bool = True,
+    wrap_kicad_sch: bool = False,
 ) -> str:
-    """Format a KiCad 9/10-compatible `(kicad_sch ... (image ...))` S-expression for `Ctrl+V` paste.
+    """Format a KiCad 9/10-compatible bare `(image ...)` S-expression for `Ctrl+V` paste.
 
-    KiCad 9 Eeschema's clipboard parser (`SCH_IO_KICAD_SEXPR`) expects schematic
-    fragments wrapped in a valid `(kicad_sch (version ...) (generator ...) ...)`
-    container rather than a bare `(image ...)` node.
+    KiCad 9 Eeschema's `Paste` (`SCH_IO_KICAD_SEXPR::LoadContent`) parses bare
+    schematic item S-expressions such as `(image ...)`, `(symbol ...)`, `(wire ...)`.
+    Wrapping in `(kicad_sch ...)` causes Eeschema to fall back to pasting raw text
+    as a `SCH_TEXT` item.
     """
     image_block = format_image_sexpr(
         note_uuid=note_uuid,
@@ -367,7 +368,7 @@ class WindowsClipboardBridge:
         if app is None:
             return False
 
-        wrap = True if self.last_copied_wrapped is None else self.last_copied_wrapped
+        wrap = False if self.last_copied_wrapped is None else self.last_copied_wrapped
         sexpr = format_smartnote_for_clipboard(
             note_uuid=note_uuid,
             x=x,
