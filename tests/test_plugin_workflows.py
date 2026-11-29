@@ -447,3 +447,90 @@ class TestUpdateAndPasteSync:
         assert refreshed_meta is not None
         assert refreshed_meta.last_values["R11"] == "100k"
 
+    def test_ipc_wake_and_idempotent_shutdown(self, tmp_path: Path) -> None:
+        from PySide6.QtNetwork import QLocalServer
+        from main import SmartNoteCompanion, _send_wake_to_running_instance
+
+        app = _ensure_app()
+        server_name = f"SmartNoteTestIPC_{tmp_path.name}"
+        QLocalServer.removeServer(server_name)
+        server = QLocalServer()
+        assert server.listen(server_name)
+        received: list[str] = []
+
+        def _on_conn() -> None:
+            sock = server.nextPendingConnection()
+            if sock is not None:
+                if sock.waitForReadyRead(300):
+                    received.append(bytes(sock.readAll()).decode("utf-8"))
+                sock.write(b"OK\n")
+                sock.flush()
+                sock.waitForBytesWritten(200)
+                sock.disconnectFromServer()
+                sock.deleteLater()
+
+        server.newConnection.connect(_on_conn)
+        try:
+            sch_path = tmp_path / "demo.kicad_sch"
+            sch_path.write_text("(kicad_sch)", encoding="utf-8")
+            import threading
+            import time
+
+            result_holder: list[bool] = []
+            t = threading.Thread(
+                target=lambda: result_holder.append(
+                    _send_wake_to_running_instance(
+                        sch_path, server_name=server_name, timeout_ms=1000
+                    )
+                )
+            )
+            t.start()
+            deadline = time.monotonic() + 2.0
+            while t.is_alive() and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            t.join(timeout=1.0)
+            app.processEvents()
+            assert result_holder == [True]
+            assert len(received) == 1
+            assert "demo.kicad_sch" in received[0]
+        finally:
+            server.close()
+            QLocalServer.removeServer(server_name)
+
+        # Verify shutdown() is idempotent and releases singleton mutex immediately
+        released = 0
+        closed_renderer = 0
+
+        def _release() -> None:
+            nonlocal released
+            released += 1
+
+        class _DummyRenderer:
+            def close(self) -> None:
+                nonlocal closed_renderer
+                closed_renderer += 1
+
+        class _DummyApp:
+            def quit(self) -> None:
+                pass
+
+        comp = SmartNoteCompanion.__new__(SmartNoteCompanion)
+        comp._shutting_down = False
+        comp._ipc_server = None
+        comp._on_release_singleton = _release
+        comp._dblclick_hook = None
+        comp._hotkey_filter = None
+        comp._dock_bar = None
+        comp._watcher = None
+        comp._editor = None
+        comp._renderer = _DummyRenderer()  # type: ignore[assignment]
+        comp._tray = None
+        comp._app = _DummyApp()  # type: ignore[assignment]
+
+        comp.shutdown()
+        comp.shutdown()  # Second call (e.g. from app.aboutToQuit) must be a no-op
+        assert released == 1
+        assert closed_renderer == 1
+
+

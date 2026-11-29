@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.wintypes as wintypes
+import json
 import logging
 import os
 import sys
@@ -29,6 +30,7 @@ import time
 import traceback
 import uuid as uuid_lib
 from pathlib import Path
+from typing import Callable
 
 # Allow direct execution via `python src/main.py`, module import, or frozen PyInstaller exe
 if getattr(sys, "frozen", False):
@@ -64,6 +66,7 @@ LOG = _setup_logging()
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt, Signal  # noqa: E402
 from PySide6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QPainter, QPixmap  # noqa: E402
+from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QFileDialog,
@@ -75,6 +78,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 from kicad_bridge.clipboard_bridge import WindowsClipboardBridge  # noqa: E402
 from kicad_bridge.coord_mapper import (  # noqa: E402
     ViewportTransform,
+    bring_kicad_schematic_to_front,
     find_nearest_note_mm,
     find_note_at_mm,
     get_foreground_kicad_window,
@@ -108,6 +112,36 @@ HOTKEY_RECALC_ALL = 1004
 
 WH_MOUSE_LL = 14
 WM_LBUTTONDOWN = 0x0201
+
+SINGLETON_MUTEX_NAME = "Local\\KiCadSmartNoteCompanionSingleton"
+SINGLETON_IPC_NAME = "KiCadSmartNoteCompanionIPC"
+
+
+def _send_wake_to_running_instance(
+    schematic_path: Path | None = None,
+    *,
+    server_name: str = SINGLETON_IPC_NAME,
+    timeout_ms: int = 500,
+) -> bool:
+    """Wake an already-running SmartNote Companion via Qt LocalSocket IPC."""
+    sock = QLocalSocket()
+    sock.connectToServer(server_name)
+    if not sock.waitForConnected(timeout_ms):
+        return False
+    try:
+        payload = json.dumps(
+            {"cmd": "wake", "sch": str(schematic_path) if schematic_path else ""},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        sock.write(payload)
+        sock.flush()
+        sock.waitForBytesWritten(timeout_ms)
+        sock.waitForReadyRead(timeout_ms)
+        return True
+    except Exception:
+        return False
+    finally:
+        sock.disconnectFromServer()
 
 DEFAULT_NEW_CARD_TEMPLATE = r"""### 设计参数校验
 
@@ -257,11 +291,16 @@ class SmartNoteCompanion(QObject):
         enable_dock_bar: bool = True,
         enable_hotkeys: bool = True,
         enable_double_click: bool = True,
+        enable_ipc_server: bool = True,
+        on_release_singleton: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
         self._app = app
         self._schematic_path: Path | None = schematic_path.resolve() if schematic_path else None
         self._clipboard_bridge = WindowsClipboardBridge()
+        self._on_release_singleton = on_release_singleton
+        self._shutting_down: bool = False
+        self._ipc_server: QLocalServer | None = None
 
         # Track whether the current editor session should live-paste back into KiCad
         self._edit_target_hwnd: int = 0
@@ -302,6 +341,84 @@ class SmartNoteCompanion(QObject):
             self._dblclick_hook = KiCadDoubleClickHook(self)
             self._dblclick_hook.doubleClicked.connect(self._on_kicad_double_click)
             self._dblclick_hook.start()
+
+        if enable_ipc_server:
+            self._setup_ipc_server()
+
+        if enable_dock_bar:
+            QTimer.singleShot(250, self._focus_schematic_on_launch)
+
+    def _setup_ipc_server(self) -> None:
+        try:
+            QLocalServer.removeServer(SINGLETON_IPC_NAME)
+            server = QLocalServer(self)
+            if server.listen(SINGLETON_IPC_NAME):
+                server.newConnection.connect(self._on_ipc_connection)
+                self._ipc_server = server
+            else:
+                LOG.warning("IPC wake server failed to listen: %s", server.errorString())
+        except Exception:
+            LOG.warning("Failed to start IPC wake server:\n%s", traceback.format_exc())
+
+    def _on_ipc_connection(self) -> None:
+        if self._ipc_server is None:
+            return
+        while self._ipc_server.hasPendingConnections():
+            sock = self._ipc_server.nextPendingConnection()
+            if sock is None:
+                continue
+            try:
+                if sock.waitForReadyRead(300):
+                    raw = bytes(sock.readAll()).decode("utf-8", errors="ignore").strip()
+                else:
+                    raw = ""
+                sock.write(b"OK\n")
+                sock.flush()
+                sock.waitForBytesWritten(200)
+            except Exception:
+                raw = ""
+            finally:
+                sock.disconnectFromServer()
+                sock.deleteLater()
+
+            sch_arg: Path | None = None
+            if raw:
+                try:
+                    msg = json.loads(raw)
+                    if isinstance(msg, dict) and msg.get("sch"):
+                        cand = Path(str(msg["sch"]))
+                        if cand.is_file():
+                            sch_arg = cand
+                except Exception:
+                    pass
+            self.wake_up(sch_arg)
+
+    def _focus_schematic_on_launch(self) -> None:
+        if self._shutting_down:
+            return
+        if self._dock_bar is not None:
+            self._dock_bar.set_dock_enabled(True)
+        bring_kicad_schematic_to_front()
+
+    def wake_up(self, schematic_path: Path | None = None) -> None:
+        """Called when the user clicks the KiCad SN icon while SmartNote is already running."""
+        LOG.info("Received wake_up request (sch=%s)", schematic_path)
+        if schematic_path is not None and schematic_path.is_file():
+            if schematic_path.resolve() != self._schematic_path:
+                self.set_schematic(schematic_path, silent=True)
+        if self._tray is not None:
+            self._act_dock.blockSignals(True)
+            self._act_dock.setChecked(True)
+            self._act_dock.blockSignals(False)
+        if self._dock_bar is not None:
+            self._dock_bar.set_dock_enabled(True)
+        win = bring_kicad_schematic_to_front()
+        if win is not None and self._dock_bar is not None:
+            QTimer.singleShot(100, self._dock_bar._sync_to_kicad_window)
+        self._notify(
+            "SmartNote 已唤起",
+            "悬浮菜单条已显示在 KiCad 原理图编辑器中（Alt+N 新增 / Alt+E 编辑 / Alt+U 更新）。",
+        )
 
     def _ensure_editor(self) -> FloatingEditorWindow:
         if self._editor is None:
@@ -1011,21 +1128,48 @@ class SmartNoteCompanion(QObject):
             self._notify("SmartNote 渲染失败", "详情已写入 smartnote_runtime.log")
 
     def shutdown(self) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        LOG.info("SmartNote Companion shutting down (pid=%d)", os.getpid())
+
+        # Release IPC server & singleton mutex FIRST so an immediate relaunch from
+        # KiCad's SN button never collides with QtWebEngine / watchdog teardown!
+        if self._ipc_server is not None:
+            try:
+                self._ipc_server.close()
+                QLocalServer.removeServer(SINGLETON_IPC_NAME)
+            except Exception:
+                pass
+            self._ipc_server = None
+        if self._on_release_singleton is not None:
+            try:
+                self._on_release_singleton()
+            except Exception:
+                pass
+            self._on_release_singleton = None
+
         if self._dblclick_hook is not None:
             self._dblclick_hook.stop()
+            self._dblclick_hook = None
         if self._hotkey_filter is not None:
             self._hotkey_filter.unregister_all()
             self._app.removeNativeEventFilter(self._hotkey_filter)
+            self._hotkey_filter = None
         if self._dock_bar is not None:
             self._dock_bar.stop_tracking()
             self._dock_bar.close()
+            self._dock_bar = None
         if self._watcher is not None:
             self._watcher.stop()
+            self._watcher = None
         if self._editor is not None:
             self._editor.close()
+            self._editor = None
         self._renderer.close()
         if self._tray is not None:
             self._tray.hide()
+            self._tray = None
         self._app.quit()
 
 
@@ -1116,27 +1260,49 @@ def main(argv: list[str] | None = None) -> int:
             renderer.close()
 
     # Mode 3: Full KiCad 9/10 Plugin Companion (Docked Menu Bar + Tray + Global Hotkeys + Watchdog)
-    # Prevent duplicate tray/hotkey instances when launched repeatedly from KiCad plugin button
-    _mutex_handle = None
+    # Prevent duplicate tray/hotkey instances when launched repeatedly from KiCad plugin button;
+    # if an instance is already running, wake it up so the floating bar re-appears immediately!
+    _mutex_handle: list[int | None] = [None]
+
+    def _release_mutex() -> None:
+        h = _mutex_handle[0]
+        if h and sys.platform == "win32":
+            _mutex_handle[0] = None
+            ctypes.windll.kernel32.CloseHandle(h)
+
     if sys.platform == "win32":
         kernel32 = ctypes.windll.kernel32
-        _mutex_handle = kernel32.CreateMutexW(None, False, "Local\\KiCadSmartNoteCompanionSingleton")
         ERROR_ALREADY_EXISTS = 183
-        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-            print("[SmartNote] 后台伴侣进程已在运行中，无需重复启动。", flush=True)
+        for _attempt in range(15):
+            handle = kernel32.CreateMutexW(None, False, SINGLETON_MUTEX_NAME)
+            last_err = kernel32.GetLastError()
+            if last_err != ERROR_ALREADY_EXISTS:
+                _mutex_handle[0] = handle
+                break
+            # Another instance holds the mutex — try waking it up via IPC!
+            if handle:
+                kernel32.CloseHandle(handle)
+            if _send_wake_to_running_instance(args.sch):
+                LOG.info("Woke existing SmartNote Companion instance via IPC (sch=%s)", args.sch)
+                return 0
+            # Previous instance is mid-shutdown (IPC closed, teardown still running): wait & retry
+            time.sleep(0.15)
+        else:
+            LOG.warning("Singleton mutex still held after retries; exiting duplicate launch")
             return 0
 
+    LOG.info("SmartNote Companion starting (pid=%d, sch=%s)", os.getpid(), args.sch)
     companion = SmartNoteCompanion(
         app,
         schematic_path=args.sch,
         enable_dock_bar=not args.no_dock,
+        on_release_singleton=_release_mutex,
     )
     app.aboutToQuit.connect(companion.shutdown)
     try:
         return app.exec()
     finally:
-        if _mutex_handle and sys.platform == "win32":
-            ctypes.windll.kernel32.CloseHandle(_mutex_handle)
+        _release_mutex()
 
 
 if __name__ == "__main__":

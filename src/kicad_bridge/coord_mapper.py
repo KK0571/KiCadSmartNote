@@ -221,6 +221,24 @@ def find_kicad_schematic_windows() -> list[WindowRect]:
     return found
 
 
+def bring_kicad_schematic_to_front() -> WindowRect | None:
+    """Restore & focus an open KiCad Schematic Editor window, returning its rect if found."""
+    if not HAS_WIN32:
+        return None
+    windows = find_kicad_schematic_windows()
+    if not windows:
+        return None
+    target = windows[0]
+    try:
+        SW_RESTORE = 9
+        if win32gui.IsIconic(target.hwnd):
+            win32gui.ShowWindow(target.hwnd, SW_RESTORE)
+        win32gui.SetForegroundWindow(target.hwnd)
+    except Exception:
+        pass
+    return target
+
+
 def is_point_in_kicad_canvas(screen_x: int, screen_y: int) -> WindowRect | None:
     """Return the foreground KiCad Schematic Editor window if `(screen_x, screen_y)` lies in its canvas."""
     win = get_foreground_kicad_window()
