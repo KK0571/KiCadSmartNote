@@ -14,6 +14,7 @@ build/
 *-backups/
 *.kicad_prl
 fp-info-cache
+#auto_saved_files#
 
 # Temporary verification / preview schematics
 tests/fixtures/demo_out.kicad_sch
@@ -26,3 +27,6 @@ Thumbs.db
 .vscode/
 .idea/
 smartnote_runtime.log
+tests/rectifier/rectifier.kicad_pro
+tests/rectifier/#auto_saved_files#
+tests/rectifier/_autosave-rectifier.kicad_pcb
