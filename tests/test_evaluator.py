@@ -324,3 +324,24 @@ class TestEvaluator:
         assert result.missing_refs == ["R404"]
         assert "ERR: R404 NOT FOUND" in result.rendered
         assert result.errors == ["ERR: R404 NOT FOUND"]
+
+    def test_stray_double_brace_in_prose_does_not_swallow_real_expressions(
+        self, sample_components: dict[str, ComponentInfo]
+    ) -> None:
+        # Regression test for DEFAULT_NEW_CARD_TEMPLATE prose containing literal `{{`
+        source = (
+            "### 设计参数校验\n\n"
+            "> 在此编写说明或公式，输入 `{{` 或 `@` 自动补全当前原理图元件位号。\n\n"
+            "| 位号 | 参数值 | 封装 |\n"
+            "| :--- | ---: | :---: |\n"
+            "| `R11` | {{ R11 }} | {{ R11.pkg }} |\n"
+            "同行为例：输入 {{ 触发补全，值 = {{ R11 }}\n"
+            "```\n{{ R999_IN_FENCE }}\n```\n"
+        )
+        result = render_template(source, sample_components)
+        assert result.ok, f"Unexpected template errors: {result.errors}"
+        assert "输入 `{{` 或 `@`" in result.rendered
+        assert "10.00 kΩ" in result.rendered
+        assert "0603" in result.rendered
+        assert "{{ R999_IN_FENCE }}" in result.rendered
+        assert result.referenced_refs == ["R11"]

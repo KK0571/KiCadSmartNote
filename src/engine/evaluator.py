@@ -716,7 +716,10 @@ def evaluate_expression(
         )
 
 
-_TEMPLATE_EXPR_RE = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
+# Match single-line `{{ expr }}` without crossing newlines or nested braces,
+# so stray prose tokens like `` `{{` `` never swallow into later expressions.
+_TEMPLATE_EXPR_RE = re.compile(r"\{\{([^\r\n{}]+?)\}\}")
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
 
 
 def render_template(
@@ -727,6 +730,16 @@ def render_template(
     all_refs: list[str] = []
     all_missing: list[str] = []
     all_errors: list[str] = []
+
+    # Protect fenced code blocks from template evaluation
+    fenced_blocks: list[str] = []
+
+    def _stash_fence(match: re.Match[str]) -> str:
+        idx = len(fenced_blocks)
+        fenced_blocks.append(match.group(0))
+        return f"@@SN_FENCE_{idx}@@"
+
+    protected = _FENCED_CODE_RE.sub(_stash_fence, source)
 
     def _sub(match: re.Match[str]) -> str:
         res = evaluate_expression(match.group(1), components)
@@ -740,7 +753,10 @@ def render_template(
             all_errors.append(res.error)
         return res.formatted
 
-    rendered = _TEMPLATE_EXPR_RE.sub(_sub, source)
+    rendered = _TEMPLATE_EXPR_RE.sub(_sub, protected)
+    for idx, block in enumerate(fenced_blocks):
+        rendered = rendered.replace(f"@@SN_FENCE_{idx}@@", block)
+
     return TemplateResult(
         source=source,
         rendered=rendered,

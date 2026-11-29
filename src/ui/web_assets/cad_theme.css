@@ -160,6 +160,9 @@ body[data-mode="editor"] #sn-render-stage {
   position: absolute;
   top: 6px;
   right: 8px;
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 2px 7px;
   border-radius: 3px;
   background: var(--sn-error-pill-bg);
