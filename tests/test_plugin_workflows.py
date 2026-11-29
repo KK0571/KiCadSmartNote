@@ -461,7 +461,7 @@ class TestUpdateAndPasteSync:
         def _on_conn() -> None:
             sock = server.nextPendingConnection()
             if sock is not None:
-                if sock.waitForReadyRead(300):
+                if sock.bytesAvailable() > 0 or sock.waitForReadyRead(300):
                     received.append(bytes(sock.readAll()).decode("utf-8"))
                 sock.write(b"OK\n")
                 sock.flush()

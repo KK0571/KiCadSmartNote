@@ -116,48 +116,70 @@ class TestMarkdownSyncCore:
         formatted = format_note_markdown(
             "aaaa1111-2222-3333-4444-555566667777",
             src,
+            name="分压网络计算",
             schematic_name="rectifier.kicad_sch",
             theme="dark",
             transparent_bg=True,
         )
         parsed = parse_note_markdown(formatted)
         assert parsed.note_id == "aaaa1111-2222-3333-4444-555566667777"
+        assert parsed.name == "分压网络计算"
         assert parsed.schematic == "rectifier.kicad_sch"
         assert parsed.theme == "dark"
         assert parsed.transparent_bg is True
         assert parsed.source == src
 
         # Plain markdown without frontmatter falls back to filename stem
-        plain = parse_note_markdown("# Pure Note\nR11 = {{ R11 }}", path=Path("my-note-id.md"))
-        assert plain.note_id == "my-note-id"
+        plain = parse_note_markdown("# Pure Note\nR11 = {{ R11 }}", path=Path("rc_filter.md"))
+        assert plain.note_id == "rc_filter"
+        assert plain.name == "rc_filter"
         assert plain.theme == "light"
         assert plain.source == "# Pure Note\nR11 = {{ R11 }}"
 
-    def test_write_idempotency_and_renamed_file_discovery(self, tmp_path: Path) -> None:
+    def test_write_named_files_rename_dedup_and_idempotency(self, tmp_path: Path) -> None:
         sch = tmp_path / "board.kicad_sch"
         sch.write_text("(kicad_sch)", encoding="utf-8")
-        nid = "11111111-aaaa-4bbb-8ccc-000000000001"
+        nid1 = "11111111-aaaa-4bbb-8ccc-000000000001"
+        nid2 = "22222222-aaaa-4bbb-8ccc-000000000002"
 
-        md_path, wrote1 = write_note_markdown(sch, note_id=nid, source="### V1\nR11={{ R11 }}")
+        # 1. Unnamed card auto-derives readable filename from first Markdown heading (`V1.md`)
+        md_path, wrote1 = write_note_markdown(sch, note_id=nid1, source="### V1\nR11={{ R11 }}")
         assert wrote1 is True
-        assert md_path == smartnotes_dir_for(sch) / f"{nid}.md"
+        assert md_path == smartnotes_dir_for(sch) / "V1.md"
 
-        # Writing identical content is a no-op
-        md_path2, wrote2 = write_note_markdown(sch, note_id=nid, source="### V1\nR11={{ R11 }}")
+        # 2. Writing identical content is a no-op
+        md_path2, wrote2 = write_note_markdown(sch, note_id=nid1, source="### V1\nR11={{ R11 }}")
         assert wrote2 is False
         assert md_path2 == md_path
 
-        # User renames `<uuid>.md` -> `power_notes.md`: lookup still finds it via frontmatter `note_id`
-        renamed = md_path.with_name("power_notes.md")
-        md_path.rename(renamed)
-        assert find_note_markdown_path(sch, nid) == renamed
-
-        updated_path, wrote3 = write_note_markdown(
-            sch, note_id=nid, source="### V2\nUpdated", theme="dark"
+        # 3. User assigns explicit card name -> cleanly renames existing `.md` (no orphan file!)
+        named_path, wrote3 = write_note_markdown(
+            sch, note_id=nid1, name="整流桥RC滤波", source="### V1\nR11={{ R11 }}"
         )
-        assert updated_path == renamed
         assert wrote3 is True
-        assert not (smartnotes_dir_for(sch) / f"{nid}.md").exists()
+        assert named_path == smartnotes_dir_for(sch) / "整流桥RC滤波.md"
+        assert not md_path.exists()
+        assert find_note_markdown_path(sch, nid1) == named_path
+
+        # 4. Second distinct card using the same name auto-deduplicates to `整流桥RC滤波_2.md`
+        dup_path, wrote4 = write_note_markdown(
+            sch, note_id=nid2, name="整流桥RC滤波", source="### Second\nC1={{ C1 }}"
+        )
+        assert wrote4 is True
+        assert dup_path == smartnotes_dir_for(sch) / "整流桥RC滤波_2.md"
+        assert named_path.is_file()
+
+        # 5. User manually renames file in Explorer -> lookup still finds it via frontmatter `note_id`
+        manual_renamed = named_path.with_name("power_notes.md")
+        named_path.rename(manual_renamed)
+        assert find_note_markdown_path(sch, nid1) == manual_renamed
+
+        updated_path, wrote5 = write_note_markdown(
+            sch, note_id=nid1, source="### V2\nUpdated", theme="dark"
+        )
+        assert updated_path == manual_renamed
+        assert wrote5 is True
+        assert not named_path.exists()
 
     def test_export_preserves_existing_external_edits(self, tmp_path: Path) -> None:
         nid = "22222222-aaaa-4bbb-8ccc-000000000002"

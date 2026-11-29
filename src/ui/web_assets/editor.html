@@ -21,9 +21,16 @@
   <!-- Interactive Floating Editor Shell (CodeMirror 6 + Live Preview) -->
   <div id="sn-editor-shell">
     <header class="sn-toolbar">
-      <span class="sn-toolbar-title">KiCad SmartNote · 实时参数化图注</span>
+      <div class="sn-toolbar-left">
+        <span class="sn-toolbar-title">SmartNote</span>
+        <label class="sn-name-field" title="设置卡片名称（对应项目目录 smartnotes/<名称>.md，留空自动取首行标题）">
+          <span class="sn-name-label">名称</span>
+          <input id="sn-note-name" class="sn-name-input" type="text" maxlength="60" placeholder="如 RC滤波计算（留空取首行标题）" autocomplete="off" spellcheck="false" />
+          <span class="sn-name-ext">.md</span>
+        </label>
+      </div>
       <div class="sn-toolbar-actions">
-        <span class="sn-shortcut-hint">@ / {{ 补全位号 · Ctrl+Enter / 失焦渲染</span>
+        <span class="sn-shortcut-hint">@ / {{ 补全 · Ctrl+Enter 渲染</span>
         <button id="sn-bg-toggle" class="sn-btn" type="button">白底</button>
         <button id="sn-theme-toggle" class="sn-btn" type="button">暗色</button>
         <button id="sn-commit-btn" class="sn-btn" type="button">完成渲染</button>

@@ -119,6 +119,7 @@ def recalculate_schematic(
             note.meta.source,
             components,
             note_id=note.uuid,
+            name=note.meta.name,
             theme=note.meta.theme,
             dpr=dpr,
             show_status=True,

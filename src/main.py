@@ -93,6 +93,7 @@ from kicad_bridge.file_watcher import (  # noqa: E402
 from kicad_bridge.markdown_sync import (  # noqa: E402
     MarkdownSyncResult,
     export_schematic_notes_to_markdown,
+    infer_note_name,
     smartnotes_dir_for,
     write_note_markdown,
 )
@@ -368,7 +369,7 @@ class SmartNoteCompanion(QObject):
             if sock is None:
                 continue
             try:
-                if sock.waitForReadyRead(300):
+                if sock.bytesAvailable() > 0 or sock.waitForReadyRead(300):
                     raw = bytes(sock.readAll()).decode("utf-8", errors="ignore").strip()
                 else:
                     raw = ""
@@ -632,6 +633,7 @@ class SmartNoteCompanion(QObject):
                 if fresh is not None:
                     self._last_rendered_paste = {
                         "note_uuid": fresh.uuid,
+                        "name": fresh.meta.name,
                         "source": fresh.meta.source,
                         "theme": fresh.meta.theme,
                         "transparent_bg": False,
@@ -675,6 +677,7 @@ class SmartNoteCompanion(QObject):
         self,
         note_id: str,
         source: str,
+        name: str = "",
         theme: str = "light",
         transparent_bg: bool = False,
     ) -> Path | None:
@@ -685,6 +688,7 @@ class SmartNoteCompanion(QObject):
                 self._schematic_path,
                 note_id=note_id,
                 source=source,
+                name=name,
                 theme=theme,
                 transparent_bg=transparent_bg,
             )
@@ -720,6 +724,7 @@ class SmartNoteCompanion(QObject):
         self._pending_md_overrides[result.note_id] = result
         self._last_rendered_paste = {
             "note_uuid": result.note_id,
+            "name": result.name,
             "source": result.source,
             "theme": result.theme,
             "transparent_bg": result.transparent_bg,
@@ -784,6 +789,7 @@ class SmartNoteCompanion(QObject):
         replace_selected = selected is not None
         if selected is not None:
             target_id = selected.uuid
+            target_name = selected.meta.name
             target_source = selected.meta.source
             target_theme = selected.meta.theme
             target_transparent = False
@@ -798,6 +804,7 @@ class SmartNoteCompanion(QObject):
                 )
                 n = next((item for item in disk_notes if item.uuid == last_id), disk_notes[-1])
                 target_id = n.uuid
+                target_name = n.meta.name
                 target_source = n.meta.source
                 target_theme = n.meta.theme
                 target_transparent = False
@@ -805,6 +812,7 @@ class SmartNoteCompanion(QObject):
             elif self._last_rendered_paste is not None and self._last_rendered_paste.get("source"):
                 d = self._last_rendered_paste
                 target_id = str(d["note_uuid"])
+                target_name = str(d.get("name", ""))
                 target_source = str(d["source"])
                 target_theme = str(d.get("theme", "light"))
                 target_transparent = bool(d.get("transparent_bg", False))
@@ -817,28 +825,43 @@ class SmartNoteCompanion(QObject):
                 )
                 return
 
-        # If an external editor updated `<project>/smartnotes/<note_id>.md` more recently
-        # than KiCad's in-memory card, apply the external Markdown source & theme!
+        # If an external editor updated `<project>/smartnotes/<name>.md` more recently
+        # than KiCad's in-memory card, apply the external Markdown source, name & theme!
         md_override = self._pending_md_overrides.pop(target_id, None)
         if md_override is not None:
             target_source = md_override.source
+            target_name = md_override.name or target_name
             target_theme = md_override.theme
             target_transparent = md_override.transparent_bg
 
         # 4. Re-evaluate & re-render with the latest component values
-        card, meta, eval_res = self._renderer.render_smartnote(
-            target_source,
-            comps,
-            note_id=target_id,
-            theme=target_theme,
-            transparent_bg=target_transparent,
-            dpr=4.0,
-            show_status=True,
-        )
+        try:
+            card, meta, eval_res = self._renderer.render_smartnote(
+                target_source,
+                comps,
+                note_id=target_id,
+                name=target_name,
+                theme=target_theme,
+                transparent_bg=target_transparent,
+                dpr=4.0,
+                show_status=True,
+            )
+        except TypeError:
+            card, meta, eval_res = self._renderer.render_smartnote(
+                target_source,
+                comps,
+                note_id=target_id,
+                theme=target_theme,
+                transparent_bg=target_transparent,
+                dpr=4.0,
+                show_status=True,
+            )
+            meta.name = target_name
 
         # 5. Update cached latest paste payload + live-paste into KiCad
         self._last_rendered_paste = {
             "note_uuid": meta.note_id,
+            "name": target_name,
             "source": target_source,
             "theme": target_theme,
             "transparent_bg": target_transparent,
@@ -850,6 +873,7 @@ class SmartNoteCompanion(QObject):
         self._save_note_markdown_quietly(
             meta.note_id,
             target_source,
+            name=target_name,
             theme=target_theme,
             transparent_bg=target_transparent,
         )
@@ -917,6 +941,7 @@ class SmartNoteCompanion(QObject):
             self._edit_is_new_paste = False
             self._ensure_editor().open_note(
                 note_id=hit.uuid,
+                name=hit.meta.name,
                 source=hit.meta.source,
                 components=comps,
                 x_mm=hit.x,
@@ -949,6 +974,7 @@ class SmartNoteCompanion(QObject):
 
         self._ensure_editor().open_note(
             note_id=str(uuid_lib.uuid4()),
+            name="",
             source=DEFAULT_NEW_CARD_TEMPLATE,
             components=comps,
             x_mm=x_mm,
@@ -980,12 +1006,14 @@ class SmartNoteCompanion(QObject):
             comps = doc.get_components(recursive=True)
             md_override = self._pending_md_overrides.get(selected.uuid)
             edit_source = md_override.source if md_override is not None else selected.meta.source
+            edit_name = (md_override.name if md_override is not None else "") or selected.meta.name
             edit_theme = md_override.theme if md_override is not None else selected.meta.theme
             self._edit_target_hwnd = hwnd
             self._edit_replace_selected = True
             self._edit_is_new_paste = False
             self._ensure_editor().open_note(
                 note_id=selected.uuid,
+                name=edit_name,
                 source=edit_source,
                 components=comps,
                 x_mm=selected.x,
@@ -1012,7 +1040,7 @@ class SmartNoteCompanion(QObject):
                     target = nearest
             else:
                 labels = [
-                    f"{i + 1}. {n.meta.source.splitlines()[0][:40]} ({n.x:.1f}, {n.y:.1f})"
+                    f"{i + 1}. {infer_note_name(n.meta.name, n.meta.source, n.uuid)} ({n.x:.1f}, {n.y:.1f})"
                     for i, n in enumerate(notes)
                 ]
                 chosen, ok = QInputDialog.getItem(
@@ -1025,12 +1053,14 @@ class SmartNoteCompanion(QObject):
         comps = doc.get_components(recursive=True)
         md_override = self._pending_md_overrides.get(target.uuid)
         edit_source = md_override.source if md_override is not None else target.meta.source
+        edit_name = (md_override.name if md_override is not None else "") or target.meta.name
         edit_theme = md_override.theme if md_override is not None else target.meta.theme
         self._edit_target_hwnd = 0
         self._edit_replace_selected = False
         self._edit_is_new_paste = False
         self._ensure_editor().open_note(
             note_id=target.uuid,
+            name=edit_name,
             source=edit_source,
             components=comps,
             x_mm=target.x,
@@ -1046,18 +1076,21 @@ class SmartNoteCompanion(QObject):
         try:
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
+            note_name = payload.name.strip() or infer_note_name("", payload.source, payload.note_id)
             card, meta, _ = self._renderer.render_smartnote(
                 payload.source,
                 comps,
                 note_id=payload.note_id,
+                name=note_name,
                 theme=payload.theme,
                 transparent_bg=payload.transparent_bg,
                 dpr=4.0,
                 show_status=True,
             )
             LOG.info(
-                "rendered note=%s %dx%d px (%.1f ms) target_hwnd=%s new_paste=%s replace=%s",
+                "rendered note=%s name=%s %dx%d px (%.1f ms) target_hwnd=%s new_paste=%s replace=%s",
                 meta.note_id,
+                note_name,
                 card.width_px,
                 card.height_px,
                 card.render_time_ms,
@@ -1068,6 +1101,7 @@ class SmartNoteCompanion(QObject):
 
             self._last_rendered_paste = {
                 "note_uuid": meta.note_id,
+                "name": note_name,
                 "source": payload.source,
                 "theme": payload.theme,
                 "transparent_bg": payload.transparent_bg,
@@ -1076,10 +1110,11 @@ class SmartNoteCompanion(QObject):
                 "scale": card.kicad_scale,
                 "png_bytes": card.png_bytes,
             }
-            # Mirror editable Markdown source into `<kicad_project>/smartnotes/<note_id>.md`
+            # Mirror editable Markdown source into `<kicad_project>/smartnotes/<name>.md`
             self._save_note_markdown_quietly(
                 meta.note_id,
                 payload.source,
+                name=note_name,
                 theme=payload.theme,
                 transparent_bg=payload.transparent_bg,
             )

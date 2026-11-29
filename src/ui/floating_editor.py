@@ -37,21 +37,22 @@ class EditorCommitPayload:
     transparent_bg: bool
     x_mm: float
     y_mm: float
+    name: str = ""
 
 
 class _EditorBridge(QObject):
     """QWebChannel object exposed to `renderer.js` as `channel.objects.pyBridge`."""
 
     previewRequested = Signal(str, str, bool)
-    commitTriggered = Signal(str, str, bool)
+    commitTriggered = Signal(str, str, bool, str)
 
     @Slot(str, str, bool)
     def requestPreview(self, source: str, theme: str, transparent_bg: bool) -> None:
         self.previewRequested.emit(source, theme, transparent_bg)
 
-    @Slot(str, str, bool)
-    def commit(self, source: str, theme: str, transparent_bg: bool) -> None:
-        self.commitTriggered.emit(source, theme, transparent_bg)
+    @Slot(str, str, bool, str)
+    def commit(self, source: str, theme: str, transparent_bg: bool, name: str = "") -> None:
+        self.commitTriggered.emit(source, theme, transparent_bg, name)
 
 
 class FloatingEditorWindow(QWidget):
@@ -163,6 +164,7 @@ class FloatingEditorWindow(QWidget):
         note_id: str,
         source: str,
         components: Mapping[str, ComponentInfo],
+        name: str = "",
         x_mm: float = 150.0,
         y_mm: float = 120.0,
         theme: str = "light",
@@ -192,6 +194,7 @@ class FloatingEditorWindow(QWidget):
                 window.SmartNoteApp.setMode('editor');
                 window.SmartNoteApp.setTheme({json.dumps(theme)});
                 window.SmartNoteApp.setTransparentBg({json.dumps(transparent_bg)});
+                window.SmartNoteApp.setNoteName({json.dumps(name)});
                 window.SmartNoteApp.setComponents({json.dumps(catalog)});
                 window.SmartNoteApp.setEditorValue({json.dumps(source)});
             }})()"""
@@ -252,13 +255,15 @@ class FloatingEditorWindow(QWidget):
             f"window.SmartNoteApp.renderPreview({json.dumps(payload)});"
         )
 
-    def _on_js_commit(self, source: str, theme: str, transparent_bg: bool) -> None:
+    def _on_js_commit(
+        self, source: str, theme: str, transparent_bg: bool, name: str = ""
+    ) -> None:
         # Defer out of the QWebChannel IPC slot so downstream CardRenderer.render()
         # never runs a nested QEventLoop re-entrantly inside QtWebEngine's IPC dispatcher.
         QTimer.singleShot(
             0,
-            lambda s=source, t=theme, bg=transparent_bg: self._finish_edit(
-                source=s, theme=t, transparent_bg=bg
+            lambda s=source, t=theme, bg=transparent_bg, n=name: self._finish_edit(
+                source=s, theme=t, transparent_bg=bg, name=n
             ),
         )
 
@@ -271,15 +276,19 @@ class FloatingEditorWindow(QWidget):
             source=str(state.get("source", "")),
             theme=str(state.get("theme", "light")),
             transparent_bg=bool(state.get("transparentBg", False)),
+            name=str(state.get("name", "")),
         )
 
-    def _finish_edit(self, *, source: str, theme: str, transparent_bg: bool) -> None:
+    def _finish_edit(
+        self, *, source: str, theme: str, transparent_bg: bool, name: str = ""
+    ) -> None:
         if not self._is_editing or self._committing:
             return
         self._committing = True
         self._is_editing = False
         payload = EditorCommitPayload(
             note_id=self._active_note_id,
+            name=name.strip(),
             source=source,
             theme=theme,
             transparent_bg=transparent_bg,

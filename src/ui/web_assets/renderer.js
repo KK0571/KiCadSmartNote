@@ -12,6 +12,7 @@
   let pyBridge = null;
   let currentTheme = "light";
   let currentTransparentBg = false;
+  let currentNoteName = "";
   let previewDebounceTimer = null;
 
   /**
@@ -274,13 +275,27 @@
     }, 50);
   }
 
+  function setNoteName(name) {
+    currentNoteName = String(name || "").trim();
+    const input = document.getElementById("sn-note-name");
+    if (input && input.value !== currentNoteName) {
+      input.value = currentNoteName;
+    }
+  }
+
+  function getNoteName() {
+    const input = document.getElementById("sn-note-name");
+    return String(input ? input.value : currentNoteName).trim();
+  }
+
   function emitCommit() {
     const val = getEditorValue();
+    const noteName = getNoteName();
     if (typeof onCommitCallback === "function") {
       onCommitCallback(val);
     }
     if (pyBridge && typeof pyBridge.commit === "function") {
-      pyBridge.commit(val, currentTheme, currentTransparentBg);
+      pyBridge.commit(val, currentTheme, currentTransparentBg, noteName);
     }
   }
 
@@ -408,6 +423,24 @@
     if (commitBtn) {
       commitBtn.addEventListener("click", () => emitCommit());
     }
+    const nameInput = document.getElementById("sn-note-name");
+    if (nameInput) {
+      nameInput.addEventListener("input", () => {
+        currentNoteName = nameInput.value.trim();
+      });
+      nameInput.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          emitCommit();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          emitCommit();
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          focusEditor();
+        }
+      });
+    }
 
     if (typeof window.QWebChannel === "function" && window.qt && window.qt.webChannelTransport) {
       new window.QWebChannel(window.qt.webChannelTransport, (channel) => {
@@ -421,6 +454,8 @@
     setMode,
     setTheme,
     setTransparentBg,
+    setNoteName,
+    getNoteName,
     setComponents(list) {
       componentCatalog = Array.isArray(list) ? list : [];
     },
@@ -428,6 +463,7 @@
     getEditorValue,
     getEditorState() {
       return {
+        name: getNoteName(),
         source: getEditorValue(),
         theme: currentTheme,
         transparentBg: currentTransparentBg,

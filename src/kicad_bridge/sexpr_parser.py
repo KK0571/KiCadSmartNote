@@ -44,6 +44,7 @@ class SmartNoteMeta:
 
     source: str
     note_id: str = ""
+    name: str = ""
     version: int = 1
     theme: str = "light"
     dpi: int = 384
@@ -56,6 +57,7 @@ class SmartNoteMeta:
         return {
             "version": self.version,
             "note_id": self.note_id,
+            "name": self.name,
             "source": self.source,
             "theme": self.theme,
             "dpi": self.dpi,
@@ -70,6 +72,7 @@ class SmartNoteMeta:
         return cls(
             version=int(data.get("version", 1)),
             note_id=str(data.get("note_id", "")),
+            name=str(data.get("name", "")),
             source=str(data.get("source", "")),
             theme=str(data.get("theme", "light")),
             dpi=int(data.get("dpi", 384)),

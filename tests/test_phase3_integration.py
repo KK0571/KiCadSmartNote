@@ -229,6 +229,7 @@ class TestFloatingEditorAndCli:
             }
             editor.open_note(
                 note_id="edit-test-uuid",
+                name="电源分压计算",
                 source="### 测试\n{{ R11 / (R11 + R12) | pct(2) }}",
                 components=comps,
                 x_mm=120.0,
@@ -242,6 +243,7 @@ class TestFloatingEditorAndCli:
             # Verify CodeMirror 6 state matches opened content
             state = editor._run_js_json("window.SmartNoteApp.getEditorState()")
             assert state is not None
+            assert state["name"] == "电源分压计算"
             assert "R11 / (R11 + R12)" in state["source"]
             assert state["theme"] == "dark"
             assert state["transparentBg"] is True
@@ -255,6 +257,7 @@ class TestFloatingEditorAndCli:
             assert editor.is_editing is False
             assert len(commits) == 1
             assert commits[0].note_id == "edit-test-uuid"
+            assert commits[0].name == "电源分压计算"
             assert commits[0].theme == "dark"
             assert commits[0].transparent_bg is True
             assert commits[0].x_mm == pytest.approx(120.0)

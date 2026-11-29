@@ -458,6 +458,7 @@ class CardRenderer:
         components: Mapping[str, ComponentInfo],
         *,
         note_id: str = "",
+        name: str = "",
         theme: str = "light",
         transparent_bg: bool = False,
         dpr: float | None = None,
@@ -487,6 +488,7 @@ class CardRenderer:
 
         meta = SmartNoteMeta(
             note_id=note_id,
+            name=name.strip(),
             source=source,
             theme=theme,
             dpi=int(round(CSS_BASE_DPI * scale_dpr)),
