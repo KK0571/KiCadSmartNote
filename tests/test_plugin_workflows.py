@@ -54,7 +54,8 @@ class TestClipboardBridge:
             png_bytes=png,
         )
 
-        # 1. Standalone `(image ...)` payload
+        # 1. Default KiCad 9 clipboard payload wraps in `(kicad_sch ...)`
+        assert clip_text.lstrip().startswith("(kicad_sch")
         parsed = parse_smartnote_from_sexpr(clip_text)
         assert parsed is not None
         assert parsed.uuid == meta.note_id
@@ -63,12 +64,20 @@ class TestClipboardBridge:
         assert parsed.scale == pytest.approx(0.372)
         assert parsed.meta == meta
 
-        # 2. Container-wrapped `(kicad_sch ... (image ...))` payload
-        wrapped = f"(kicad_sch (version 20250114)\n{clip_text}\n)"
-        parsed_wrapped = parse_smartnote_from_sexpr(wrapped)
-        assert parsed_wrapped is not None
-        assert parsed_wrapped.uuid == meta.note_id
-        assert parsed_wrapped.meta.source == meta.source
+        # 2. Standalone unwrapped `(image ...)` payload is also accepted
+        bare_clip = format_smartnote_for_clipboard(
+            note_uuid=meta.note_id,
+            x=182.46,
+            y=163.43,
+            scale=0.372,
+            png_bytes=png,
+            wrap_kicad_sch=False,
+        )
+        assert bare_clip.lstrip().startswith("(image")
+        parsed_bare = parse_smartnote_from_sexpr(bare_clip)
+        assert parsed_bare is not None
+        assert parsed_bare.uuid == meta.note_id
+        assert parsed_bare.meta.source == meta.source
 
     def test_clipboard_ignores_regular_image_and_plain_text(self) -> None:
         plain_png = create_minimal_png(4, 4)

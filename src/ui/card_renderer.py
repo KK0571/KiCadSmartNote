@@ -167,6 +167,8 @@ class CardRenderer:
 
         self._default_dpr = float(dpr)
         self._current_dpr: float | None = None
+        self._pending_js_callbacks: set[Any] = set()
+        self._rendering: bool = False
         self._view = QWebEngineView()
         self._view.setWindowFlags(
             Qt.WindowType.Tool
@@ -234,18 +236,27 @@ class CardRenderer:
     def _run_js(self, script: str, timeout_ms: int = 5000) -> Any:
         loop = QEventLoop()
         result: list[Any] = [None]
+        done = [False]
 
         def _cb(value: Any) -> None:
             result[0] = value
-            loop.quit()
+            done[0] = True
+            self._pending_js_callbacks.discard(_cb)
+            if loop.isRunning():
+                loop.quit()
 
+        # Keep a strong reference until invoked to prevent PySide6 callback GC
+        self._pending_js_callbacks.add(_cb)
         self._view.page().runJavaScript(script, _cb)
+
         timer = QTimer()
         timer.setSingleShot(True)
         timer.timeout.connect(loop.quit)
         timer.start(timeout_ms)
-        loop.exec()
+        if not done[0]:
+            loop.exec()
         timer.stop()
+        self._pending_js_callbacks.discard(_cb)
         return result[0]
 
     def _run_js_json(self, expr: str, timeout_ms: int = 5000) -> Any:
@@ -298,10 +309,46 @@ class CardRenderer:
         meta: SmartNoteMeta | None = None,
     ) -> RenderedCard:
         """Render evaluated Markdown + KaTeX into a crisp 4x transparent PNG."""
+        # Guard against re-entrant render calls triggered from nested QEventLoops
+        wait_deadline = time.perf_counter() + 3.0
+        while self._rendering and time.perf_counter() < wait_deadline:
+            self._wait_ms(10)
+
+        self._rendering = True
+        try:
+            return self._render_impl(
+                markdown=markdown,
+                theme=theme,
+                transparent_bg=transparent_bg,
+                status_type=status_type,
+                status_text=status_text,
+                error_badge=error_badge,
+                dpr=dpr,
+                max_width_px=max_width_px,
+                target_cap_height_mm=target_cap_height_mm,
+                meta=meta,
+            )
+        finally:
+            self._rendering = False
+
+    def _render_impl(
+        self,
+        *,
+        markdown: str,
+        theme: str,
+        transparent_bg: bool,
+        status_type: str,
+        status_text: str,
+        error_badge: str,
+        dpr: float | None,
+        max_width_px: int,
+        target_cap_height_mm: float,
+        meta: SmartNoteMeta | None,
+    ) -> RenderedCard:
         t0 = time.perf_counter()
         scale_dpr = float(dpr if dpr is not None else self._default_dpr)
         effective_zoom = self._configure_zoom_canvas(
-            scale_dpr, min_css_w=max_width_px + 40, min_css_h=900
+            scale_dpr, min_css_w=max_width_px + 40, min_css_h=1200
         )
 
         payload = {
@@ -323,9 +370,20 @@ class CardRenderer:
                 }}));
                 return d;
             }})()"""
-        ) or {}
-        css_w = max(1, int(math.ceil(float(stage_dims.get("width", 240)))))
-        css_h = max(1, int(math.ceil(float(stage_dims.get("height", 80)))))
+        )
+
+        # Retry DOM measurement if the first marshalled reply was empty (never silently crop!)
+        for _ in range(3):
+            if isinstance(stage_dims, dict) and stage_dims.get("width", 0) > 10 and stage_dims.get("height", 0) > 10:
+                break
+            self._wait_ms(15)
+            stage_dims = self._run_js_json("window.SmartNoteApp.measureCard()")
+
+        if not isinstance(stage_dims, dict) or stage_dims.get("width", 0) <= 0:
+            raise RuntimeError("CardRenderer failed to measure rendered DOM card bounds")
+
+        css_w = max(1, int(math.ceil(float(stage_dims["width"]))))
+        css_h = max(1, int(math.ceil(float(stage_dims["height"]))))
 
         # Expand canvas only if a very tall card exceeds current offscreen buffer height
         effective_zoom = self._configure_zoom_canvas(

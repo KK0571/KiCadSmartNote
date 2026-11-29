@@ -271,7 +271,6 @@ class FloatingEditorWindow(QWidget):
             return
         self._committing = True
         self._is_editing = False
-        self.hide()
         payload = EditorCommitPayload(
             note_id=self._active_note_id,
             source=source,
@@ -280,6 +279,9 @@ class FloatingEditorWindow(QWidget):
             x_mm=self._active_x_mm,
             y_mm=self._active_y_mm,
         )
+        # Emit while we still hold foreground rights so `_focus_hwnd(kicad)` succeeds reliably,
+        # then hide the floating editor cleanly.
+        self.hide()
         self._committing = False
         self.commitRequested.emit(payload)
 

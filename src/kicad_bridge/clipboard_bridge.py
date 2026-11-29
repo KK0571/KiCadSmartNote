@@ -137,16 +137,33 @@ def format_smartnote_for_clipboard(
     y: float,
     scale: float,
     png_bytes: bytes,
+    wrap_kicad_sch: bool = True,
 ) -> str:
-    """Format a KiCad 9/10-compatible `(image ...)` S-expression for direct `Ctrl+V` paste."""
-    return format_image_sexpr(
+    """Format a KiCad 9/10-compatible `(kicad_sch ... (image ...))` S-expression for `Ctrl+V` paste.
+
+    KiCad 9 Eeschema's clipboard parser (`SCH_IO_KICAD_SEXPR`) expects schematic
+    fragments wrapped in a valid `(kicad_sch (version ...) (generator ...) ...)`
+    container rather than a bare `(image ...)` node.
+    """
+    image_block = format_image_sexpr(
         note_uuid=note_uuid,
         x=x,
         y=y,
         scale=scale,
         png_bytes=png_bytes,
-        indent="",
+        indent="\t" if wrap_kicad_sch else "",
         newline="\n",
+    )
+    if not wrap_kicad_sch:
+        return image_block
+    return (
+        "(kicad_sch\n"
+        "\t(version 20250114)\n"
+        '\t(generator "eeschema")\n'
+        '\t(generator_version "9.0")\n'
+        "\t(lib_symbols)\n"
+        f"{image_block}\n"
+        ")"
     )
 
 
@@ -212,16 +229,41 @@ def _send_key(vk: int) -> None:
 
 
 def _focus_hwnd(hwnd: int) -> None:
+    """Reliably bring KiCad's window to the foreground on Windows 11 via AttachThreadInput."""
     if sys.platform != "win32" or not hwnd:
         return
     try:
-        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        fg_hwnd = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+        target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+
+        attached_fg = False
+        attached_target = False
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if target_tid and target_tid != cur_tid and target_tid != fg_tid:
+            attached_target = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetFocus(hwnd)
+        finally:
+            if attached_target:
+                user32.AttachThreadInput(cur_tid, target_tid, False)
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
     except Exception:
         pass
 
 
 class WindowsClipboardBridge:
     """High-level bridge between KiCad 9/10 live selection and SmartNote actions."""
+
+    def __init__(self) -> None:
+        self.last_copied_wrapped: bool | None = None
 
     def inspect_selected_smartnote(
         self,
@@ -241,7 +283,7 @@ class WindowsClipboardBridge:
             app.processEvents()
 
             _focus_hwnd(kicad_hwnd)
-            time.sleep(0.03)
+            time.sleep(0.05)
             _send_ctrl_key(VK_C)
 
             copied = _CLIPBOARD_SENTINEL
@@ -256,6 +298,10 @@ class WindowsClipboardBridge:
 
             if copied == _CLIPBOARD_SENTINEL:
                 return None
+
+            # Auto-detect whether this exact KiCad build wraps copied items in (kicad_sch ...)
+            stripped = copied.lstrip()
+            self.last_copied_wrapped = stripped.startswith("(kicad_sch")
             return parse_smartnote_from_sexpr(copied)
         finally:
             clipboard.setText(previous_text)
@@ -264,7 +310,7 @@ class WindowsClipboardBridge:
     def trigger_kicad_save(self, kicad_hwnd: int, wait_sec: float = 0.25) -> None:
         """Send `Ctrl+S` to KiCad so disk `.kicad_sch` reflects latest edits before recalc."""
         _focus_hwnd(kicad_hwnd)
-        time.sleep(0.03)
+        time.sleep(0.04)
         _send_ctrl_key(VK_S)
         time.sleep(wait_sec)
 
@@ -279,26 +325,28 @@ class WindowsClipboardBridge:
         png_bytes: bytes,
         replace_selected: bool = False,
     ) -> bool:
-        """Place rendered SmartNote `(image ...)` onto clipboard and paste live into KiCad."""
+        """Place rendered SmartNote onto clipboard and paste live into KiCad."""
         app = QApplication.instance()
         if app is None:
             return False
 
+        wrap = True if self.last_copied_wrapped is None else self.last_copied_wrapped
         sexpr = format_smartnote_for_clipboard(
             note_uuid=note_uuid,
             x=x,
             y=y,
             scale=scale,
             png_bytes=png_bytes,
+            wrap_kicad_sch=wrap,
         )
         clipboard = app.clipboard()
         clipboard.setText(sexpr)
         app.processEvents()
 
         _focus_hwnd(kicad_hwnd)
-        time.sleep(0.04)
+        time.sleep(0.08)
         if replace_selected:
             _send_key(VK_DELETE)
-            time.sleep(0.05)
+            time.sleep(0.06)
         _send_ctrl_key(VK_V)
         return True
