@@ -21,7 +21,17 @@ import time
 from typing import Any
 
 import sexpdata
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
+
+try:
+    import win32clipboard
+    import win32con
+    import win32gui
+
+    HAS_WIN32_CLIPBOARD = True
+except ImportError:  # pragma: no cover
+    HAS_WIN32_CLIPBOARD = False
 
 from kicad_bridge.sexpr_parser import (
     SmartNoteImage,
@@ -266,8 +276,77 @@ def _send_key(vk: int) -> int:
     return _send_vk_sequence([(vk, 0), (vk, KEYEVENTF_KEYUP)], step_delay=0.015)
 
 
+def _set_clipboard_text_sync(text: str) -> bool:
+    """Write Unicode text directly into Windows kernel global clipboard memory (no OLE delay)."""
+    if sys.platform == "win32" and HAS_WIN32_CLIPBOARD:
+        for _ in range(5):
+            try:
+                win32clipboard.OpenClipboard()
+                try:
+                    win32clipboard.EmptyClipboard()
+                    win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
+                finally:
+                    win32clipboard.CloseClipboard()
+                return True
+            except Exception:
+                time.sleep(0.015)
+    app = QApplication.instance()
+    if app is not None:
+        app.clipboard().setText(text)
+        app.processEvents()
+        return True
+    return False
+
+
+def _get_clipboard_text_sync() -> str:
+    """Read Unicode text directly from Windows clipboard with Qt fallback."""
+    if sys.platform == "win32" and HAS_WIN32_CLIPBOARD:
+        for _ in range(5):
+            try:
+                win32clipboard.OpenClipboard()
+                try:
+                    if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                        data = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+                        return str(data) if data is not None else ""
+                    return ""
+                finally:
+                    win32clipboard.CloseClipboard()
+            except Exception:
+                time.sleep(0.015)
+    app = QApplication.instance()
+    return app.clipboard().text() if app is not None else ""
+
+
+def _find_canvas_child_hwnd(parent_hwnd: int) -> int:
+    """Find KiCad's largest visible child widget (the OpenGL/GAL schematic canvas)."""
+    if sys.platform != "win32" or not HAS_WIN32_CLIPBOARD or not parent_hwnd:
+        return parent_hwnd
+    best_hwnd = parent_hwnd
+    best_area = 0
+
+    def _enum(child_hwnd: int, _extra: object) -> bool:
+        nonlocal best_hwnd, best_area
+        try:
+            if not win32gui.IsWindowVisible(child_hwnd):
+                return True
+            l, t, r, b = win32gui.GetWindowRect(child_hwnd)
+            area = max(0, r - l) * max(0, b - t)
+            if area > best_area:
+                best_area = area
+                best_hwnd = child_hwnd
+        except Exception:
+            pass
+        return True
+
+    try:
+        win32gui.EnumChildWindows(parent_hwnd, _enum, None)
+    except Exception:
+        pass
+    return best_hwnd
+
+
 def _focus_hwnd(hwnd: int) -> None:
-    """Reliably bring KiCad's window to the foreground on Windows 11 via AttachThreadInput."""
+    """Reliably bring KiCad's window AND its inner drawing canvas to focus on Windows 11."""
     if sys.platform != "win32" or not hwnd:
         return
     try:
@@ -287,7 +366,8 @@ def _focus_hwnd(hwnd: int) -> None:
         try:
             user32.BringWindowToTop(hwnd)
             user32.SetForegroundWindow(hwnd)
-            user32.SetFocus(hwnd)
+            canvas_hwnd = _find_canvas_child_hwnd(hwnd)
+            user32.SetFocus(canvas_hwnd or hwnd)
         finally:
             if attached_target:
                 user32.AttachThreadInput(cur_tid, target_tid, False)
@@ -310,15 +390,10 @@ class WindowsClipboardBridge:
         timeout_sec: float = 0.35,
     ) -> SmartNoteImage | None:
         """Send `Ctrl+C` to KiCad, parse any selected SmartNote `(image ...)`, and restore clipboard."""
-        app = QApplication.instance()
-        if app is None:
-            return None
-        clipboard = app.clipboard()
-        previous_text = clipboard.text()
+        previous_text = _get_clipboard_text_sync()
 
         try:
-            clipboard.setText(_CLIPBOARD_SENTINEL)
-            app.processEvents()
+            _set_clipboard_text_sync(_CLIPBOARD_SENTINEL)
 
             _focus_hwnd(kicad_hwnd)
             time.sleep(0.05)
@@ -327,8 +402,7 @@ class WindowsClipboardBridge:
             copied = _CLIPBOARD_SENTINEL
             deadline = time.monotonic() + timeout_sec
             while time.monotonic() < deadline:
-                app.processEvents()
-                current = clipboard.text()
+                current = _get_clipboard_text_sync()
                 if current and current != _CLIPBOARD_SENTINEL:
                     copied = current
                     break
@@ -342,8 +416,7 @@ class WindowsClipboardBridge:
             self.last_copied_wrapped = stripped.startswith("(kicad_sch")
             return parse_smartnote_from_sexpr(copied)
         finally:
-            clipboard.setText(previous_text)
-            app.processEvents()
+            _set_clipboard_text_sync(previous_text)
 
     def trigger_kicad_save(self, kicad_hwnd: int, wait_sec: float = 0.25) -> None:
         """Send `Ctrl+S` to KiCad so disk `.kicad_sch` reflects latest edits before recalc."""
@@ -362,12 +435,9 @@ class WindowsClipboardBridge:
         scale: float,
         png_bytes: bytes,
         replace_selected: bool = False,
+        defer_ms: int = 120,
     ) -> bool:
-        """Place rendered SmartNote onto clipboard and paste live into KiCad."""
-        app = QApplication.instance()
-        if app is None:
-            return False
-
+        """Synchronously put SmartNote `(image ...)` onto Win32 clipboard and paste live into KiCad."""
         wrap = False if self.last_copied_wrapped is None else self.last_copied_wrapped
         sexpr = format_smartnote_for_clipboard(
             note_uuid=note_uuid,
@@ -377,14 +447,19 @@ class WindowsClipboardBridge:
             png_bytes=png_bytes,
             wrap_kicad_sch=wrap,
         )
-        clipboard = app.clipboard()
-        clipboard.setText(sexpr)
-        app.processEvents()
+        if not _set_clipboard_text_sync(sexpr):
+            return False
 
-        _focus_hwnd(kicad_hwnd)
-        time.sleep(0.08)
-        if replace_selected:
-            _send_key(VK_DELETE)
-            time.sleep(0.06)
-        sent = _send_ctrl_key(VK_V)
-        return sent > 0
+        def _dispatch_paste() -> int:
+            _focus_hwnd(kicad_hwnd)
+            time.sleep(0.05)
+            if replace_selected:
+                _send_key(VK_DELETE)
+                time.sleep(0.06)
+            return _send_ctrl_key(VK_V)
+
+        # Defer SendInput slightly so Qt finishes hiding any popup/editor window first
+        if defer_ms > 0 and QApplication.instance() is not None:
+            QTimer.singleShot(defer_ms, _dispatch_paste)
+            return True
+        return _dispatch_paste() > 0

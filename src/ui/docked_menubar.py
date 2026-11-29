@@ -33,6 +33,7 @@ class DockedKiCadMenuBar(QWidget):
     editSelectedRequested = Signal()
     updateSelectedRequested = Signal()
     updateAllRequested = Signal()
+    pasteLatestRequested = Signal()
     selectSchematicRequested = Signal()
     watchToggled = Signal(bool)
     kicadTitleChanged = Signal(str)
@@ -143,6 +144,10 @@ class DockedKiCadMenuBar(QWidget):
         act_upd_all.triggered.connect(self.updateAllRequested.emit)
         menu.addAction(act_upd_all)
 
+        act_paste = QAction("📋 粘贴最新卡片到画布 (Ctrl+V)", menu)
+        act_paste.triggered.connect(self.pasteLatestRequested.emit)
+        menu.addAction(act_paste)
+
         menu.addSeparator()
         act_bind = QAction("📂 手动指定原理图 (.kicad_sch)...", menu)
         act_bind.triggered.connect(self.selectSchematicRequested.emit)
@@ -181,6 +186,11 @@ class DockedKiCadMenuBar(QWidget):
         btn_upd.setToolTip("更新选中的 SmartNote 卡片 (Alt+U)；菜单可批量更新全部 (Alt+R)")
         btn_upd.clicked.connect(self.updateSelectedRequested.emit)
         layout.addWidget(btn_upd)
+
+        btn_paste = QPushButton("📋 粘贴", self)
+        btn_paste.setToolTip("将最近渲染好的 SmartNote 卡片直接粘贴到 KiCad 画布 (Ctrl+V)")
+        btn_paste.clicked.connect(self.pasteLatestRequested.emit)
+        layout.addWidget(btn_paste)
 
         self.adjustSize()
 

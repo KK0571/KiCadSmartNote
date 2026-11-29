@@ -258,6 +258,7 @@ class SmartNoteCompanion(QObject):
         self._edit_target_hwnd: int = 0
         self._edit_replace_selected: bool = False
         self._edit_is_new_paste: bool = False
+        self._last_rendered_paste: dict[str, object] | None = None
 
         self._renderer = CardRenderer(dpr=4.0)
         self._renderer.render(
@@ -340,6 +341,7 @@ class SmartNoteCompanion(QObject):
         bar.editSelectedRequested.connect(self.open_edit_note)
         bar.updateSelectedRequested.connect(self.update_selected_note)
         bar.updateAllRequested.connect(lambda: self.recalc_now(force=True))
+        bar.pasteLatestRequested.connect(self.paste_latest_note)
         bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
         bar.watchToggled.connect(self._on_watch_toggled)
         bar.kicadTitleChanged.connect(
@@ -377,6 +379,10 @@ class SmartNoteCompanion(QObject):
         act_recalc = QAction("⟳ 更新图纸全部卡片 (Alt+R)", menu)
         act_recalc.triggered.connect(lambda: self.recalc_now(force=True))
         menu.addAction(act_recalc)
+
+        act_paste = QAction("📋 粘贴最新卡片到画布 (Ctrl+V)", menu)
+        act_paste.triggered.connect(self.paste_latest_note)
+        menu.addAction(act_paste)
 
         menu.addSeparator()
         self._act_dock = QAction("显示 KiCad 顶部吸附菜单条", menu)
@@ -535,6 +541,13 @@ class SmartNoteCompanion(QObject):
         )
 
         # 4. Live-replace the selected card right inside KiCad (Delete + Ctrl+V)
+        self._last_rendered_paste = {
+            "note_uuid": meta.note_id,
+            "x": selected.x,
+            "y": selected.y,
+            "scale": card.kicad_scale,
+            "png_bytes": card.png_bytes,
+        }
         self._clipboard_bridge.paste_smartnote_into_kicad(
             hwnd,
             note_uuid=meta.note_id,
@@ -549,6 +562,28 @@ class SmartNoteCompanion(QObject):
             "选中 SmartNote 已即时更新",
             f"耗时 {card.render_time_ms:.0f} ms ({status_note})，单击画布放置并按 Ctrl+S 保存。",
         )
+
+    def paste_latest_note(self) -> None:
+        """Menu「📋 粘贴最新卡片到画布」: copy latest rendered SmartNote to Win32 clipboard and send Ctrl+V."""
+        if self._last_rendered_paste is None:
+            self._notify("暂无待粘贴卡片", "请先点击「+ 添加」或「✎ 编辑」生成一张 SmartNote 卡片。")
+            return
+        hwnd = self._active_kicad_hwnd()
+        if not hwnd:
+            self._notify("未检测到 KiCad 窗口", "请先切换到 KiCad 原理图编辑器窗口再点粘贴。")
+            return
+        data = self._last_rendered_paste
+        ok = self._clipboard_bridge.paste_smartnote_into_kicad(
+            hwnd,
+            note_uuid=str(data["note_uuid"]),
+            x=float(data["x"]),
+            y=float(data["y"]),
+            scale=float(data["scale"]),
+            png_bytes=bytes(data["png_bytes"]),  # type: ignore[arg-type]
+            replace_selected=False,
+            defer_ms=100,
+        )
+        LOG.info("paste_latest_note hwnd=%s ok=%s", hwnd, ok)
 
     def _on_kicad_double_click(self, screen_x: int, screen_y: int) -> None:
         if not self._ensure_schematic_bound():
@@ -713,6 +748,14 @@ class SmartNoteCompanion(QObject):
                 self._edit_replace_selected,
             )
 
+            self._last_rendered_paste = {
+                "note_uuid": meta.note_id,
+                "x": payload.x_mm,
+                "y": payload.y_mm,
+                "scale": card.kicad_scale,
+                "png_bytes": card.png_bytes,
+            }
+
             # Live KiCad paste mode (Add or Edit-Selected): enters KiCad's live canvas & Undo stack!
             if self._edit_target_hwnd and (self._edit_is_new_paste or self._edit_replace_selected):
                 pasted = self._clipboard_bridge.paste_smartnote_into_kicad(
@@ -723,6 +766,7 @@ class SmartNoteCompanion(QObject):
                     scale=card.kicad_scale,
                     png_bytes=card.png_bytes,
                     replace_selected=self._edit_replace_selected,
+                    defer_ms=140,
                 )
                 LOG.info("paste_smartnote_into_kicad returned=%s", pasted)
                 if pasted:
