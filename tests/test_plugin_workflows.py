@@ -263,3 +263,186 @@ class TestDockedMenuBarAndInstaller:
             assert "plugins/bin/_internal/marker.txt" in names
             # Must NOT contain machine-specific smartnote_runtime.json!
             assert "plugins/smartnote_runtime.json" not in names
+
+
+class TestUpdateAndPasteSync:
+    def test_trigger_kicad_save_skips_clean_window_and_waits_for_mtime_on_dirty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import kicad_bridge.clipboard_bridge as cb
+
+        sch = tmp_path / "demo.kicad_sch"
+        sch.write_text("(kicad_sch)", encoding="utf-8")
+
+        sent_keys: list[int] = []
+        monkeypatch.setattr(cb, "_focus_hwnd", lambda _hwnd: True)
+
+        def _fake_send(vk: int) -> None:
+            sent_keys.append(vk)
+            # Simulate KiCad flushing the schematic file to disk on Ctrl+S
+            sch.write_text("(kicad_sch (version 20250114))", encoding="utf-8")
+
+        monkeypatch.setattr(cb, "_send_ctrl_key", _fake_send)
+        monkeypatch.setattr(cb, "HAS_WIN32_CLIPBOARD", True)
+
+        class _FakeWin32Gui:
+            title = "demo [demo] — 原理图编辑器"
+
+            @classmethod
+            def GetWindowText(cls, _hwnd: int) -> str:
+                return cls.title
+
+        monkeypatch.setattr(cb, "win32gui", _FakeWin32Gui, raising=False)
+        bridge = cb.WindowsClipboardBridge()
+
+        # 1. Clean title (no `*`) -> skips Ctrl+S completely
+        bridge.trigger_kicad_save(12345, wait_sec=0.2, schematic_path=sch)
+        assert sent_keys == []
+
+        # 2. Dirty title (leading `*`) -> sends Ctrl+S and returns once mtime updates
+        _FakeWin32Gui.title = "*demo [demo] — 原理图编辑器"
+        bridge.trigger_kicad_save(12345, wait_sec=0.2, schematic_path=sch)
+        assert sent_keys == [cb.VK_S]
+
+    def test_update_selected_note_falls_back_when_component_selected_and_refreshes_paste_cache(
+        self, tmp_path: Path
+    ) -> None:
+        from types import SimpleNamespace
+        from engine.evaluator import render_template
+        from kicad_bridge.file_watcher import RecalcSummary
+        from kicad_bridge.sexpr_parser import SchematicDocument, extract_smartnote_meta
+        from main import SmartNoteCompanion
+
+        # Copy sample schematic and embed a SmartNote referencing R1
+        fixture = Path(__file__).resolve().parent / "fixtures" / "sample.kicad_sch"
+        sch = tmp_path / "board.kicad_sch"
+        sch.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+
+        doc = SchematicDocument.load(sch)
+        meta_old = SmartNoteMeta(
+            note_id="11111111-2222-3333-4444-555555555555",
+            source="R11 = {{ R11 }}",
+            theme="light",
+            referenced_refs=["R11"],
+            last_values={"R11": "10k"},
+        )
+        old_png = embed_smartnote_meta(create_minimal_png(8, 8, (10, 10, 10, 255)), meta_old)
+        doc.upsert_smartnote(
+            note_id=meta_old.note_id,
+            x=100.0,
+            y=50.0,
+            scale=0.372,
+            png_bytes=old_png,
+            meta=meta_old,
+        )
+        doc.save()
+
+        # Simulate user editing R11 from 10k -> 47k in KiCad (saved when trigger_kicad_save runs)
+        saved_calls: list[Path | None] = []
+        pasted_calls: list[dict[str, object]] = []
+
+        class _FakeBridge:
+            def inspect_selected_smartnote(self, _hwnd: int) -> None:
+                # User just finished editing R11, so R11 (not the SmartNote card) is selected!
+                return None
+
+            def trigger_kicad_save(
+                self, _hwnd: int, wait_sec: float = 0.25, schematic_path: Path | None = None
+            ) -> None:
+                saved_calls.append(schematic_path)
+                # Flush edited component value to disk
+                txt = sch.read_text(encoding="utf-8").replace('"10k"', '"47k"', 1)
+                sch.write_text(txt, encoding="utf-8")
+
+            def paste_smartnote_into_kicad(self, _hwnd: int, **kwargs: object) -> bool:
+                pasted_calls.append(kwargs)
+                return True
+
+        class _FakeRenderer:
+            def render_smartnote(
+                self,
+                source: str,
+                components: dict[str, object],
+                *,
+                note_id: str,
+                theme: str = "light",
+                transparent_bg: bool = False,
+                dpr: float = 4.0,
+                show_status: bool = True,
+            ):
+                eval_res = render_template(source, components)  # type: ignore[arg-type]
+                last_vals = {
+                    ref: getattr(components[ref], "value", "")
+                    for ref in eval_res.referenced_refs
+                    if ref in components
+                }
+                new_meta = SmartNoteMeta(
+                    note_id=note_id,
+                    source=source,
+                    theme=theme,
+                    referenced_refs=eval_res.referenced_refs,
+                    last_values=last_vals,
+                )
+                png = embed_smartnote_meta(create_minimal_png(10, 10, (20, 30, 40, 255)), new_meta)
+                card = SimpleNamespace(
+                    png_bytes=png, kicad_scale=0.372, render_time_ms=12.0
+                )
+                return card, new_meta, eval_res
+
+        # Build a lightweight companion instance bypassing full Qt tray/hook boot
+        companion = SmartNoteCompanion.__new__(SmartNoteCompanion)
+        companion._schematic_path = sch
+        companion._clipboard_bridge = _FakeBridge()  # type: ignore[assignment]
+        companion._renderer = _FakeRenderer()  # type: ignore[assignment]
+        companion._watcher = None
+        companion._last_rendered_paste = None
+        companion._ensure_schematic_bound = lambda: True  # type: ignore[method-assign]
+        companion._active_kicad_hwnd = lambda: 99999  # type: ignore[method-assign]
+        notifications: list[tuple[str, str]] = []
+        companion._notify = lambda t, m: notifications.append((t, m))  # type: ignore[method-assign]
+
+        companion.update_selected_note()
+
+        assert saved_calls == [sch]
+        assert len(pasted_calls) == 1
+        assert pasted_calls[0]["replace_selected"] is False
+        pasted_meta = extract_smartnote_meta(pasted_calls[0]["png_bytes"])  # type: ignore[arg-type]
+        assert pasted_meta is not None
+        assert pasted_meta.last_values["R11"] == "47k"
+        assert companion._last_rendered_paste is not None
+        assert companion._last_rendered_paste["png_bytes"] == pasted_calls[0]["png_bytes"]
+
+        # Verify `_on_watcher_recalculated` also refreshes `_last_rendered_paste` from disk
+        doc2 = SchematicDocument.load(sch)
+        meta_disk = SmartNoteMeta(
+            note_id=meta_old.note_id,
+            source="R11 = {{ R11 }}",
+            theme="light",
+            referenced_refs=["R11"],
+            last_values={"R11": "100k"},
+        )
+        disk_png = embed_smartnote_meta(create_minimal_png(12, 12, (5, 5, 5, 255)), meta_disk)
+        doc2.upsert_smartnote(
+            note_id=meta_old.note_id,
+            x=100.0,
+            y=50.0,
+            scale=0.372,
+            png_bytes=disk_png,
+            meta=meta_disk,
+        )
+        doc2.save()
+
+        companion._on_watcher_recalculated(
+            RecalcSummary(
+                schematic_path=sch,
+                total_notes=1,
+                updated_note_ids=[meta_old.note_id],
+                changed_refs={"R11": ("47k", "100k")},
+                wrote_file=True,
+                elapsed_ms=45.0,
+            )
+        )
+        refreshed_meta = extract_smartnote_meta(companion._last_rendered_paste["png_bytes"])  # type: ignore[arg-type]
+        assert refreshed_meta is not None
+        assert refreshed_meta.last_values["R11"] == "100k"
+

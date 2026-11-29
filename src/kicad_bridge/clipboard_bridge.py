@@ -418,12 +418,50 @@ class WindowsClipboardBridge:
         finally:
             _set_clipboard_text_sync(previous_text)
 
-    def trigger_kicad_save(self, kicad_hwnd: int, wait_sec: float = 0.25) -> None:
-        """Send `Ctrl+S` to KiCad so disk `.kicad_sch` reflects latest edits before recalc."""
+    def trigger_kicad_save(
+        self,
+        kicad_hwnd: int,
+        wait_sec: float = 0.25,
+        schematic_path: object = None,
+    ) -> None:
+        """Send `Ctrl+S` to KiCad and wait until the save flushes to disk (up to `max(wait_sec, 0.8)`s)."""
+        from pathlib import Path
+
+        path_obj = Path(schematic_path) if schematic_path is not None else None
+        before_mtime = path_obj.stat().st_mtime_ns if (path_obj and path_obj.is_file()) else None
+
+        # Skip Ctrl+S if KiCad's title has no unsaved `*` indicator
+        # (`*` is illegal in Windows paths, so its presence unambiguously marks dirty state)
+        has_unsaved = True
+        if sys.platform == "win32" and HAS_WIN32_CLIPBOARD and kicad_hwnd:
+            try:
+                title = win32gui.GetWindowText(kicad_hwnd) or ""
+                has_unsaved = "*" in title
+            except Exception:
+                pass
+        if not has_unsaved:
+            return
+
         _focus_hwnd(kicad_hwnd)
         time.sleep(0.04)
         _send_ctrl_key(VK_S)
-        time.sleep(wait_sec)
+
+        # Wait until either the `*` unsaved marker disappears or file mtime advances
+        deadline = time.monotonic() + max(wait_sec, 0.8)
+        while time.monotonic() < deadline:
+            time.sleep(0.025)
+            if path_obj is not None and path_obj.is_file() and before_mtime is not None:
+                if path_obj.stat().st_mtime_ns != before_mtime:
+                    time.sleep(0.04)
+                    return
+            if sys.platform == "win32" and HAS_WIN32_CLIPBOARD and kicad_hwnd:
+                try:
+                    title = win32gui.GetWindowText(kicad_hwnd) or ""
+                    if title and "*" not in title:
+                        time.sleep(0.04)
+                        return
+                except Exception:
+                    pass
 
     def paste_smartnote_into_kicad(
         self,

@@ -489,6 +489,26 @@ class SmartNoteCompanion(QObject):
     def _on_watcher_recalculated(self, summary: RecalcSummary) -> None:
         if not summary.wrote_file:
             return
+        # Keep `_last_rendered_paste` synchronized with the freshly recalculated card on disk
+        # so clicking "📋 粘贴" after Ctrl+S always pastes the latest calculated parameters.
+        try:
+            if summary.updated_note_ids and self._schematic_path and self._schematic_path.is_file():
+                doc = SchematicDocument.load(self._schematic_path)
+                fresh = doc.get_smartnote(summary.updated_note_ids[-1])
+                if fresh is not None:
+                    self._last_rendered_paste = {
+                        "note_uuid": fresh.uuid,
+                        "source": fresh.meta.source,
+                        "theme": fresh.meta.theme,
+                        "transparent_bg": False,
+                        "x": fresh.x,
+                        "y": fresh.y,
+                        "scale": fresh.scale,
+                        "png_bytes": fresh.png_bytes,
+                    }
+        except Exception:
+            LOG.warning("Failed to refresh _last_rendered_paste after watchdog recalc")
+
         changes_desc = ", ".join(
             f"{ref}: {old}→{new}" for ref, (old, new) in summary.changed_refs.items()
         )
@@ -503,13 +523,15 @@ class SmartNoteCompanion(QObject):
             return None
         hwnd = self._active_kicad_hwnd()
         if hwnd:
-            self._clipboard_bridge.trigger_kicad_save(hwnd, wait_sec=0.2)
+            self._clipboard_bridge.trigger_kicad_save(
+                hwnd, wait_sec=0.3, schematic_path=self._schematic_path
+            )
         if self._watcher is not None:
             return self._watcher.trigger_recalc(force=force)
         return recalculate_schematic(self._schematic_path, self._renderer, force=force)
 
     def update_selected_note(self) -> None:
-        """Hotkey `Alt+U` / Menu「更新选中卡片」: recalc & live-replace ONLY the selected card."""
+        """Hotkey `Alt+U` / Menu「↻ 更新」: save latest KiCad edits, recalc selected (or latest) card, and paste live."""
         if not self._ensure_schematic_bound():
             return
         assert self._schematic_path is not None
@@ -520,49 +542,93 @@ class SmartNoteCompanion(QObject):
             self.recalc_now(force=True)
             return
 
-        # 1. Inspect the currently selected card in KiCad via Ctrl+C
+        # 1. Check whether a SmartNote card is currently selected in KiCad BEFORE saving
         selected = self._clipboard_bridge.inspect_selected_smartnote(hwnd)
-        if selected is None:
-            self._notify("未选中 SmartNote 卡片", "请先在 KiCad 中单击选中一张 SmartNote 卡片，再按 Alt+U。")
-            return
 
-        # 2. Save latest KiCad component edits to disk so evaluator sees fresh values
+        # 2. Auto-save KiCad first so `.kicad_sch` on disk reflects newly edited component values!
         if self._watcher is not None:
-            self._watcher.mark_self_write(cooldown_sec=0.8)
-        self._clipboard_bridge.trigger_kicad_save(hwnd, wait_sec=0.2)
+            self._watcher.mark_self_write(cooldown_sec=1.2)
+        self._clipboard_bridge.trigger_kicad_save(
+            hwnd, wait_sec=0.35, schematic_path=self._schematic_path
+        )
 
-        # 3. Re-evaluate & re-render ONLY this card
+        # 3. Load latest components from the saved schematic
         doc = SchematicDocument.load(self._schematic_path)
         comps = doc.get_components(recursive=True)
+
+        # Resolve target card: selected in KiCad > saved card in schematic > last rendered card
+        replace_selected = selected is not None
+        if selected is not None:
+            target_id = selected.uuid
+            target_source = selected.meta.source
+            target_theme = selected.meta.theme
+            target_transparent = False
+            target_x, target_y = selected.x, selected.y
+        else:
+            disk_notes = doc.list_smartnotes()
+            if disk_notes:
+                last_id = (
+                    str(self._last_rendered_paste.get("note_uuid", ""))
+                    if self._last_rendered_paste
+                    else ""
+                )
+                n = next((item for item in disk_notes if item.uuid == last_id), disk_notes[-1])
+                target_id = n.uuid
+                target_source = n.meta.source
+                target_theme = n.meta.theme
+                target_transparent = False
+                target_x, target_y = n.x, n.y
+            elif self._last_rendered_paste is not None and self._last_rendered_paste.get("source"):
+                d = self._last_rendered_paste
+                target_id = str(d["note_uuid"])
+                target_source = str(d["source"])
+                target_theme = str(d.get("theme", "light"))
+                target_transparent = bool(d.get("transparent_bg", False))
+                target_x = float(d["x"])
+                target_y = float(d["y"])
+            else:
+                self._notify(
+                    "暂无可更新的 SmartNote 卡片",
+                    "请先点击「+ 添加」创建卡片，或在 KiCad 中单击选中一张卡片后再点更新。",
+                )
+                return
+
+        # 4. Re-evaluate & re-render with the latest component values
         card, meta, eval_res = self._renderer.render_smartnote(
-            selected.meta.source,
+            target_source,
             comps,
-            note_id=selected.uuid,
-            theme=selected.meta.theme,
+            note_id=target_id,
+            theme=target_theme,
+            transparent_bg=target_transparent,
             dpr=4.0,
             show_status=True,
         )
 
-        # 4. Live-replace the selected card right inside KiCad (Delete + Ctrl+V)
+        # 5. Update cached latest paste payload + live-paste into KiCad
         self._last_rendered_paste = {
             "note_uuid": meta.note_id,
-            "x": selected.x,
-            "y": selected.y,
+            "source": target_source,
+            "theme": target_theme,
+            "transparent_bg": target_transparent,
+            "x": target_x,
+            "y": target_y,
             "scale": card.kicad_scale,
             "png_bytes": card.png_bytes,
         }
         self._clipboard_bridge.paste_smartnote_into_kicad(
             hwnd,
             note_uuid=meta.note_id,
-            x=selected.x,
-            y=selected.y,
+            x=target_x,
+            y=target_y,
             scale=card.kicad_scale,
             png_bytes=card.png_bytes,
-            replace_selected=True,
+            replace_selected=replace_selected,
+            defer_ms=100,
         )
         status_note = "Synced" if eval_res.ok else ", ".join(eval_res.errors)
+        mode_label = "选中卡片已原位替换" if replace_selected else "已按最新参数重算并准备粘贴"
         self._notify(
-            "选中 SmartNote 已即时更新",
+            f"SmartNote {mode_label}",
             f"耗时 {card.render_time_ms:.0f} ms ({status_note})，单击画布放置并按 Ctrl+S 保存。",
         )
 
@@ -666,6 +732,11 @@ class SmartNoteCompanion(QObject):
         selected = (
             self._clipboard_bridge.inspect_selected_smartnote(hwnd) if hwnd else None
         )
+        # Ensure latest unsaved KiCad edits are flushed so live preview shows current component values
+        if hwnd:
+            self._clipboard_bridge.trigger_kicad_save(
+                hwnd, wait_sec=0.25, schematic_path=self._schematic_path
+            )
         if selected is not None:
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
@@ -753,6 +824,9 @@ class SmartNoteCompanion(QObject):
 
             self._last_rendered_paste = {
                 "note_uuid": meta.note_id,
+                "source": payload.source,
+                "theme": payload.theme,
+                "transparent_bg": payload.transparent_bg,
                 "x": payload.x_mm,
                 "y": payload.y_mm,
                 "scale": card.kicad_scale,
