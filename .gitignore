@@ -20,8 +20,9 @@ tests/fixtures/demo_out.kicad_sch
 tests/rectifier/rectifier_phase2_preview.kicad_sch
 tests/rectifier/rectifier_smartnote_test.kicad_sch
 
-# OS / Editor
+# OS / Editor / Runtime logs
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+smartnote_runtime.log

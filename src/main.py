@@ -22,15 +22,42 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.wintypes as wintypes
+import logging
 import sys
 import time
+import traceback
 import uuid as uuid_lib
 from pathlib import Path
 
 # Allow direct execution via `python src/main.py` as well as module import
 _SRC_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SRC_DIR.parent
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
+
+_LOG_PATH = _REPO_ROOT / "smartnote_runtime.log"
+
+
+def _setup_logging() -> logging.Logger:
+    logger = logging.getLogger("smartnote")
+    if logger.handlers:
+        return logger
+    logger.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+    try:
+        fh = logging.FileHandler(_LOG_PATH, encoding="utf-8")
+        fh.setFormatter(fmt)
+        logger.addHandler(fh)
+    except OSError:
+        pass
+    if sys.stdout is not None:
+        sh = logging.StreamHandler(sys.stdout)
+        sh.setFormatter(fmt)
+        logger.addHandler(sh)
+    return logger
+
+
+LOG = _setup_logging()
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt, Signal  # noqa: E402
 from PySide6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QPainter, QPixmap  # noqa: E402
@@ -393,7 +420,7 @@ class SmartNoteCompanion(QObject):
             self.recalc_now(force=True)
 
     def _notify(self, title: str, message: str) -> None:
-        print(f"[SmartNote] {title}: {message}", flush=True)
+        LOG.info("%s: %s", title, message)
         if self._tray is not None:
             self._tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3500)
 
@@ -661,55 +688,72 @@ class SmartNoteCompanion(QObject):
 
     def _on_editor_commit(self, payload: EditorCommitPayload) -> None:
         if self._schematic_path is None or not payload.source.strip():
+            LOG.warning("commit skipped: schematic=%s empty_source=%s", self._schematic_path, not payload.source.strip())
             return
-        doc = SchematicDocument.load(self._schematic_path)
-        comps = doc.get_components(recursive=True)
-        card, meta, _ = self._renderer.render_smartnote(
-            payload.source,
-            comps,
-            note_id=payload.note_id,
-            theme=payload.theme,
-            transparent_bg=payload.transparent_bg,
-            dpr=4.0,
-            show_status=True,
-        )
-
-        # Live KiCad paste mode (Add or Edit-Selected): enters KiCad's live canvas & Undo stack!
-        if self._edit_target_hwnd and (self._edit_is_new_paste or self._edit_replace_selected):
-            pasted = self._clipboard_bridge.paste_smartnote_into_kicad(
+        try:
+            doc = SchematicDocument.load(self._schematic_path)
+            comps = doc.get_components(recursive=True)
+            card, meta, _ = self._renderer.render_smartnote(
+                payload.source,
+                comps,
+                note_id=payload.note_id,
+                theme=payload.theme,
+                transparent_bg=payload.transparent_bg,
+                dpr=4.0,
+                show_status=True,
+            )
+            LOG.info(
+                "rendered note=%s %dx%d px (%.1f ms) target_hwnd=%s new_paste=%s replace=%s",
+                meta.note_id,
+                card.width_px,
+                card.height_px,
+                card.render_time_ms,
                 self._edit_target_hwnd,
-                note_uuid=meta.note_id,
+                self._edit_is_new_paste,
+                self._edit_replace_selected,
+            )
+
+            # Live KiCad paste mode (Add or Edit-Selected): enters KiCad's live canvas & Undo stack!
+            if self._edit_target_hwnd and (self._edit_is_new_paste or self._edit_replace_selected):
+                pasted = self._clipboard_bridge.paste_smartnote_into_kicad(
+                    self._edit_target_hwnd,
+                    note_uuid=meta.note_id,
+                    x=payload.x_mm,
+                    y=payload.y_mm,
+                    scale=card.kicad_scale,
+                    png_bytes=card.png_bytes,
+                    replace_selected=self._edit_replace_selected,
+                )
+                LOG.info("paste_smartnote_into_kicad returned=%s", pasted)
+                if pasted:
+                    action_label = "替换" if self._edit_replace_selected else "添加"
+                    self._notify(
+                        f"SmartNote 已{action_label}到 KiCad 画布",
+                        f"渲染耗时 {card.render_time_ms:.0f} ms ({card.width_px}×{card.height_px} px)。"
+                        f"在画布点击定位并按 Ctrl+S 保存。",
+                    )
+                    return
+
+            # Direct lossless `.kicad_sch` writeback fallback (when KiCad window wasn't active)
+            doc.upsert_smartnote(
+                note_id=meta.note_id,
                 x=payload.x_mm,
                 y=payload.y_mm,
                 scale=card.kicad_scale,
                 png_bytes=card.png_bytes,
-                replace_selected=self._edit_replace_selected,
+                meta=meta,
             )
-            if pasted:
-                action_label = "替换" if self._edit_replace_selected else "添加"
-                self._notify(
-                    f"SmartNote 已{action_label}到 KiCad 画布",
-                    f"渲染耗时 {card.render_time_ms:.0f} ms ({card.width_px}×{card.height_px} px)。"
-                    f"在画布点击定位并按 Ctrl+S 保存。",
-                )
-                return
-
-        # Direct lossless `.kicad_sch` writeback fallback (when KiCad window wasn't active)
-        doc.upsert_smartnote(
-            note_id=meta.note_id,
-            x=payload.x_mm,
-            y=payload.y_mm,
-            scale=card.kicad_scale,
-            png_bytes=card.png_bytes,
-            meta=meta,
-        )
-        doc.save()
-        if self._watcher is not None:
-            self._watcher.mark_self_write(cooldown_sec=1.5)
-        self._notify(
-            "SmartNote 渲染已写回图纸文件",
-            f"卡片已更新 ({card.width_px}×{card.height_px} px, {card.render_time_ms:.0f} ms)。",
-        )
+            doc.save()
+            if self._watcher is not None:
+                self._watcher.mark_self_write(cooldown_sec=1.5)
+            self._notify(
+                "SmartNote 渲染已写回图纸文件",
+                f"卡片已更新 ({card.width_px}×{card.height_px} px, {card.render_time_ms:.0f} ms)。",
+            )
+        except Exception:
+            err_txt = traceback.format_exc()
+            LOG.error("Error in _on_editor_commit:\n%s", err_txt)
+            self._notify("SmartNote 渲染失败", "详情已写入 smartnote_runtime.log")
 
     def shutdown(self) -> None:
         if self._dblclick_hook is not None:
