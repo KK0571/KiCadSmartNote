@@ -26,6 +26,18 @@ def _load_runtime_config() -> dict[str, str]:
 
 
 def launch_smartnote_companion(schematic_path: Path | None = None) -> subprocess.Popen | None:
+    plugin_dir = Path(__file__).parent
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    # 1. Prefer self-contained standalone executable bundled inside the PCM package (portable!)
+    bundled_exe = plugin_dir / "bin" / "KiCadSmartNote.exe"
+    if bundled_exe.is_file():
+        cmd = [str(bundled_exe)]
+        if schematic_path is not None and schematic_path.is_file():
+            cmd.extend(["--sch", str(schematic_path)])
+        return subprocess.Popen(cmd, cwd=str(bundled_exe.parent), creationflags=creation_flags)
+
+    # 2. Fallback to dev-mode runtime JSON pointing to local venv pythonw + src/main.py
     cfg = _load_runtime_config()
     python_exe = cfg.get("pythonw") or cfg.get("python") or sys.executable
     main_py = cfg.get("main_py")
@@ -36,7 +48,6 @@ def launch_smartnote_companion(schematic_path: Path | None = None) -> subprocess
     if schematic_path is not None and schematic_path.is_file():
         cmd.extend(["--sch", str(schematic_path)])
 
-    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.Popen(cmd, creationflags=creation_flags)
 
 

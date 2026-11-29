@@ -13,6 +13,7 @@ import json
 import math
 import os
 import struct
+import sys
 import time
 import zlib
 from dataclasses import dataclass
@@ -47,7 +48,15 @@ from kicad_bridge.sexpr_parser import (  # noqa: E402
     build_png_chunk,
 )
 
-WEB_ASSETS_DIR = Path(__file__).parent / "web_assets"
+def _resolve_web_assets_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        frozen_dir = Path(sys._MEIPASS) / "ui" / "web_assets"
+        if frozen_dir.is_dir():
+            return frozen_dir
+    return Path(__file__).parent / "web_assets"
+
+
+WEB_ASSETS_DIR = _resolve_web_assets_dir()
 EDITOR_HTML_PATH = WEB_ASSETS_DIR / "editor.html"
 
 # KiCad schematic (image ...) nodes default to 300 DPI at (scale 1.0)

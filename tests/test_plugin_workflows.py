@@ -233,3 +233,31 @@ class TestDockedMenuBarAndInstaller:
             icon_chunks = iter_png_chunks(zf.read("resources/icon.png"), verify_crc=True)
             ihdr = [d for t, d in icon_chunks if t == b"IHDR"][0]
             assert struct.unpack(">II", ihdr[:8]) == (64, 64)
+
+    def test_standalone_pcm_zip_packs_portable_bin_and_install_doc(self, tmp_path: Path) -> None:
+        import zipfile
+        from build_standalone_pcm import pack_standalone_pcm_zip
+
+        # Simulate a PyInstaller --onedir output directory
+        fake_bundle = tmp_path / "KiCadSmartNote"
+        (fake_bundle / "_internal").mkdir(parents=True)
+        (fake_bundle / "KiCadSmartNote.exe").write_bytes(b"MZ_FAKE_EXE")
+        (fake_bundle / "_internal" / "marker.txt").write_text("ok", encoding="utf-8")
+
+        out_zip = tmp_path / "dist" / "kicad-smartnote-0.1.0-win64-pcm.zip"
+        built = pack_standalone_pcm_zip(bundle_dir=fake_bundle, output_zip=out_zip)
+        assert built == out_zip and out_zip.is_file()
+        assert (out_zip.parent / "安装说明.md").is_file()
+
+        with zipfile.ZipFile(out_zip, "r") as zf:
+            names = set(zf.namelist())
+            assert "metadata.json" in names
+            assert "resources/icon.png" in names
+            assert "plugins/__init__.py" in names
+            assert "plugins/smartnote_action.py" in names
+            assert "plugins/icon.png" in names
+            assert "plugins/INSTALL.md" in names
+            assert "plugins/bin/KiCadSmartNote.exe" in names
+            assert "plugins/bin/_internal/marker.txt" in names
+            # Must NOT contain machine-specific smartnote_runtime.json!
+            assert "plugins/smartnote_runtime.json" not in names

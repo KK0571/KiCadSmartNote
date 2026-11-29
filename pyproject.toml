@@ -19,6 +19,9 @@ ui = [
 dev = [
     "pytest>=8.0",
 ]
+build = [
+    "pyinstaller>=6.10",
+]
 
 [tool.uv]
 package = false

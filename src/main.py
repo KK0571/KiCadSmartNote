@@ -29,13 +29,15 @@ import traceback
 import uuid as uuid_lib
 from pathlib import Path
 
-# Allow direct execution via `python src/main.py` as well as module import
-_SRC_DIR = Path(__file__).resolve().parent
-_REPO_ROOT = _SRC_DIR.parent
-if str(_SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(_SRC_DIR))
-
-_LOG_PATH = _REPO_ROOT / "smartnote_runtime.log"
+# Allow direct execution via `python src/main.py`, module import, or frozen PyInstaller exe
+if getattr(sys, "frozen", False):
+    _LOG_PATH = Path.home() / ".kicad_smartnote.log"
+else:
+    _SRC_DIR = Path(__file__).resolve().parent
+    _REPO_ROOT = _SRC_DIR.parent
+    if str(_SRC_DIR) not in sys.path:
+        sys.path.insert(0, str(_SRC_DIR))
+    _LOG_PATH = _REPO_ROOT / "smartnote_runtime.log"
 
 
 def _setup_logging() -> logging.Logger:
