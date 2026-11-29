@@ -200,3 +200,34 @@ class TestDockedMenuBarAndInstaller:
         assert Path(cfg["main_py"]).name == "main.py"
         assert bat_path.is_file()
         assert "main.py" in bat_path.read_text(encoding="utf-8")
+
+    def test_pcm_zip_package_matches_kicad9_schema(self, tmp_path: Path) -> None:
+        import struct
+        import zipfile
+        from build_pcm_zip import build_pcm_zip
+        from kicad_bridge.sexpr_parser import iter_png_chunks
+
+        out_zip = tmp_path / "kicad-smartnote-test-pcm.zip"
+        built = build_pcm_zip(output_zip=out_zip)
+        assert built == out_zip and out_zip.is_file()
+
+        with zipfile.ZipFile(out_zip, "r") as zf:
+            names = set(zf.namelist())
+            assert names == {
+                "metadata.json",
+                "resources/icon.png",
+                "plugins/__init__.py",
+                "plugins/smartnote_action.py",
+                "plugins/smartnote_runtime.json",
+                "plugins/icon.png",
+            }
+            meta = json.loads(zf.read("metadata.json").decode("utf-8"))
+            assert meta["$schema"] == "https://go.kicad.org/pcm/schemas/v1"
+            assert meta["type"] == "plugin"
+            assert meta["identifier"] == "com.kicad.smartnote"
+            assert meta["versions"][0]["kicad_version"] == "9.0"
+
+            # Verify 64x64 PCM icon PNG is valid
+            icon_chunks = iter_png_chunks(zf.read("resources/icon.png"), verify_crc=True)
+            ihdr = [d for t, d in icon_chunks if t == b"IHDR"][0]
+            assert struct.unpack(">II", ihdr[:8]) == (64, 64)

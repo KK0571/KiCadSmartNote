@@ -817,13 +817,27 @@ def main(argv: list[str] | None = None) -> int:
             renderer.close()
 
     # Mode 3: Full KiCad 9/10 Plugin Companion (Docked Menu Bar + Tray + Global Hotkeys + Watchdog)
+    # Prevent duplicate tray/hotkey instances when launched repeatedly from KiCad plugin button
+    _mutex_handle = None
+    if sys.platform == "win32":
+        kernel32 = ctypes.windll.kernel32
+        _mutex_handle = kernel32.CreateMutexW(None, False, "Local\\KiCadSmartNoteCompanionSingleton")
+        ERROR_ALREADY_EXISTS = 183
+        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            print("[SmartNote] 后台伴侣进程已在运行中，无需重复启动。", flush=True)
+            return 0
+
     companion = SmartNoteCompanion(
         app,
         schematic_path=args.sch,
         enable_dock_bar=not args.no_dock,
     )
     app.aboutToQuit.connect(companion.shutdown)
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        if _mutex_handle and sys.platform == "win32":
+            ctypes.windll.kernel32.CloseHandle(_mutex_handle)
 
 
 if __name__ == "__main__":

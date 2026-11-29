@@ -1,19 +1,25 @@
 {
-    "$schema": "https://go.kicad.org/pcm/schemas/v1",
-    "name": "KiCad SmartNote",
-    "description": "Parametric engineering calculation & rich-text (Markdown + KaTeX + GFM tables) annotation cards for KiCad 9/10 schematics.",
-    "description_full": "Embed live-evaluated parametric Markdown, LaTeX math, and engineering tables into KiCad 9/10 schematics with zero external files (stored inside PNG tEXt metadata chunks). Includes a docked KiCad Schematic Editor menu bar, live select-and-hotkey editing/updating (Alt+N / Alt+E / Alt+U / Alt+R), and automatic recalculation on Ctrl+S.",
-    "identifier": "com.kicad.smartnote",
-    "type": "plugin",
-    "author": {
-        "name": "KiCadSmartNote"
-    },
-    "license": "MIT",
-    "versions": [
-        {
-            "version": "0.1.0",
-            "status": "testing",
-            "kicad_version": "9.0"
-        }
-    ]
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "KiCad SmartNote",
+  "description": "Parametric engineering calculation and rich-text (Markdown + KaTeX + GFM tables) annotation cards for KiCad 9/10 schematics.",
+  "description_full": "Embed live-evaluated parametric Markdown, LaTeX math, and engineering tables into KiCad 9/10 schematics with zero external files (stored inside PNG tEXt metadata chunks). Includes a draggable docked KiCad Schematic Editor menu bar, live select-and-hotkey editing/updating (Alt+N / Alt+E / Alt+U / Alt+R), and automatic recalculation on Ctrl+S.",
+  "identifier": "com.kicad.smartnote",
+  "type": "plugin",
+  "author": {
+    "name": "KiCadSmartNote",
+    "contact": {
+      "web": "https://localhost/kicad-smartnote"
+    }
+  },
+  "license": "MIT",
+  "resources": {
+    "homepage": "https://localhost/kicad-smartnote"
+  },
+  "versions": [
+    {
+      "version": "0.1.0",
+      "status": "testing",
+      "kicad_version": "9.0"
+    }
+  ]
 }

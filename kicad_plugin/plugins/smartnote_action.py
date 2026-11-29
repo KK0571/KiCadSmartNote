@@ -1,12 +1,8 @@
-"""KiCad 9 ActionPlugin launcher that starts the SmartNote Plugin Companion for the active project.
+"""KiCad 9 ActionPlugin launcher packaged for KiCad PCM ("Install from File...").
 
-Note on KiCad 9 architecture:
-KiCad 9's built-in Python ActionPlugin API registers menu items inside PCB Editor
-(`Tools -> External Plugins`), while Schematic Editor (`eeschema`) does not expose
-native plugin menus until KiCad 11. Clicking this plugin entry launches SmartNote's
-background companion, which automatically attaches a docked `[ SmartNote ▾ ]` menu
-bar onto KiCad 9's Schematic Editor window and enables `Alt+N` / `Alt+E` / `Alt+U`
-/ `Alt+R` workflows for the active project's `.kicad_sch`.
+Clicking the plugin in KiCad 9 launches the SmartNote Companion (single-instance),
+which automatically attaches the draggable `[ SmartNote ▾ ]  + 添加  ✎ 编辑  ↻ 更新`
+toolbar onto KiCad 9's Schematic Editor and auto-binds the currently open schematic.
 """
 
 from __future__ import annotations
@@ -51,10 +47,13 @@ if pcbnew is not None:  # pragma: no cover - runs inside KiCad 9 process
             self.name = "KiCad SmartNote (原理图参数化图注)"
             self.category = "Documentation"
             self.description = (
-                "Launch KiCad SmartNote docked menu bar, live floating editor "
-                "(Alt+N/E/U/R), and auto-recalc watcher for this project's schematic."
+                "Launch KiCad SmartNote draggable schematic toolbar, live floating editor "
+                "(Alt+N/E/U/R), and auto-recalc watcher."
             )
             self.show_toolbar_button = True
+            icon_path = Path(__file__).parent / "icon.png"
+            if icon_path.is_file():
+                self.icon_file_name = str(icon_path)
 
         def Run(self) -> None:
             board = pcbnew.GetBoard()
