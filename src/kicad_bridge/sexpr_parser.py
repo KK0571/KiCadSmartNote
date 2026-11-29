@@ -411,6 +411,11 @@ class SmartNoteImage:
     meta: SmartNoteMeta
     span: tuple[int, int] = (0, 0)
 
+    @property
+    def canonical_id(self) -> str:
+        """Stable SmartNote identity preserved across KiCad Ctrl+V node UUID regenerations."""
+        return self.meta.note_id or self.uuid
+
 
 def format_image_sexpr(
     *,
@@ -713,20 +718,30 @@ class SchematicDocument:
         - Otherwise inserts the new `(image ...)` node immediately before
           `(sheet_instances ...)` (or before the closing `)` of `(kicad_sch ...)`).
         """
-        resolved_uuid = note_id or meta.note_id or str(uuid_lib.uuid4())
-        meta.note_id = resolved_uuid
+        resolved_id = note_id or meta.note_id or str(uuid_lib.uuid4())
+        meta.note_id = resolved_id
         enriched_png = embed_smartnote_meta(png_bytes, meta)
 
         _, root_end, children = _scan_kicad_sch_children(self.text)
 
-        # Check if an image with this UUID already exists
+        # Match existing SmartNote image by EITHER its S-expr `(uuid ...)` OR its
+        # embedded PNG `tEXt` `meta.note_id` (KiCad 9 regenerates S-expr UUIDs on Ctrl+V!).
         existing_span: SExprSpan | None = None
+        node_uuid = resolved_id
         for span in children:
             if span.tag != "image":
                 continue
             parsed = self._parse_image_span(span)
-            if parsed and parsed["uuid"] == resolved_uuid:
+            if not parsed:
+                continue
+            if parsed["uuid"] == resolved_id:
                 existing_span = span
+                node_uuid = parsed["uuid"] or resolved_id
+                break
+            existing_meta = extract_smartnote_meta(parsed["png_bytes"])
+            if existing_meta is not None and existing_meta.note_id == resolved_id:
+                existing_span = span
+                node_uuid = parsed["uuid"] or resolved_id
                 break
 
         nl = "\r\n" if "\r\n" in self.text else "\n"
@@ -737,7 +752,7 @@ class SchematicDocument:
             leading_ws = self.text[line_start : existing_span.start]
             indent = leading_ws if leading_ws.strip() == "" else "\t"
             formatted = format_image_sexpr(
-                note_uuid=resolved_uuid,
+                note_uuid=node_uuid,
                 x=x,
                 y=y,
                 scale=scale,
@@ -762,7 +777,7 @@ class SchematicDocument:
                 leading_ws = self.text[insert_pos : insert_anchor.start]
                 indent = leading_ws if leading_ws.strip() == "" else "\t"
                 formatted = format_image_sexpr(
-                    note_uuid=resolved_uuid,
+                    note_uuid=node_uuid,
                     x=x,
                     y=y,
                     scale=scale,
@@ -779,7 +794,7 @@ class SchematicDocument:
                 prefix = self.text[:close_idx]
                 needs_nl = len(prefix) > 0 and not prefix.endswith("\n")
                 formatted = format_image_sexpr(
-                    note_uuid=resolved_uuid,
+                    note_uuid=node_uuid,
                     x=x,
                     y=y,
                     scale=scale,
@@ -793,7 +808,7 @@ class SchematicDocument:
                 new_end = len(prefix) + len(insertion) - len(nl)
 
         return SmartNoteImage(
-            uuid=resolved_uuid,
+            uuid=node_uuid,
             x=x,
             y=y,
             scale=scale,
@@ -803,13 +818,19 @@ class SchematicDocument:
         )
 
     def delete_smartnote(self, note_id: str) -> bool:
-        """Delete a SmartNote `(image ...)` node by UUID, preserving all other content byte-for-byte."""
+        """Delete a SmartNote `(image ...)` node by UUID or embedded `meta.note_id`."""
         _, _, children = _scan_kicad_sch_children(self.text)
         for span in children:
             if span.tag != "image":
                 continue
             parsed = self._parse_image_span(span)
-            if parsed and parsed["uuid"] == note_id:
+            if not parsed:
+                continue
+            matches = parsed["uuid"] == note_id
+            if not matches:
+                existing_meta = extract_smartnote_meta(parsed["png_bytes"])
+                matches = existing_meta is not None and existing_meta.note_id == note_id
+            if matches:
                 line_start = self.text.rfind("\n", 0, span.start) + 1
                 cut_end = span.end
                 if cut_end < len(self.text) and self.text[cut_end] == "\n":

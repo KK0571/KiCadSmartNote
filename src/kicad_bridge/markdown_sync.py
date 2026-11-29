@@ -397,12 +397,13 @@ def export_schematic_notes_to_markdown(
 
     written: list[Path] = []
     for note in notes:
-        existing_path = find_existing_note_markdown(sch, note.uuid)
+        stable_id = note.canonical_id
+        existing_path = find_existing_note_markdown(sch, stable_id)
         if not overwrite_existing and existing_path is not None and existing_path.is_file():
             continue
         md_path, did_write = write_note_markdown(
             sch,
-            note_id=note.uuid,
+            note_id=stable_id,
             source=note.meta.source,
             name=note.meta.name,
             theme=note.meta.theme,

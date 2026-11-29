@@ -93,7 +93,9 @@ from kicad_bridge.file_watcher import (  # noqa: E402
 from kicad_bridge.markdown_sync import (  # noqa: E402
     MarkdownSyncResult,
     export_schematic_notes_to_markdown,
+    find_existing_note_markdown,
     infer_note_name,
+    read_note_markdown,
     smartnotes_dir_for,
     write_note_markdown,
 )
@@ -632,7 +634,7 @@ class SmartNoteCompanion(QObject):
                 fresh = doc.get_smartnote(summary.updated_note_ids[-1])
                 if fresh is not None:
                     self._last_rendered_paste = {
-                        "note_uuid": fresh.uuid,
+                        "note_uuid": fresh.canonical_id,
                         "name": fresh.meta.name,
                         "source": fresh.meta.source,
                         "theme": fresh.meta.theme,
@@ -717,6 +719,47 @@ class SmartNoteCompanion(QObject):
         except OSError as exc:
             self._notify("无法打开目录", f"{notes_dir}\n{exc}")
 
+    def _resolve_latest_md_fields(
+        self,
+        note_id: str,
+        *,
+        fallback_source: str,
+        fallback_name: str,
+        fallback_theme: str,
+        fallback_transparent: bool = False,
+        consume_override: bool = False,
+    ) -> tuple[str, str, str, bool]:
+        """Return `(source, name, theme, transparent_bg)`, preferring external `.md` edits if present."""
+        md_override = (
+            self._pending_md_overrides.pop(note_id, None)
+            if consume_override
+            else self._pending_md_overrides.get(note_id)
+        )
+        if md_override is not None:
+            return (
+                md_override.source,
+                md_override.name or fallback_name,
+                md_override.theme,
+                md_override.transparent_bg,
+            )
+        if self._schematic_path is not None:
+            disk_md = find_existing_note_markdown(self._schematic_path, note_id)
+            if disk_md is not None and disk_md.is_file():
+                try:
+                    parsed_md = read_note_markdown(
+                        disk_md, fallback_schematic=self._schematic_path.name
+                    )
+                    if parsed_md.source.strip():
+                        return (
+                            parsed_md.source,
+                            parsed_md.name or fallback_name,
+                            parsed_md.theme,
+                            parsed_md.transparent_bg,
+                        )
+                except OSError:
+                    pass
+        return fallback_source, fallback_name, fallback_theme, fallback_transparent
+
     def _on_markdown_synced(self, result: MarkdownSyncResult) -> None:
         """Handle external `.md` edit reverse-synced by `SchematicWatcher`."""
         if not result.updated:
@@ -785,10 +828,11 @@ class SmartNoteCompanion(QObject):
         doc = SchematicDocument.load(self._schematic_path)
         comps = doc.get_components(recursive=True)
 
-        # Resolve target card: selected in KiCad > saved card in schematic > last rendered card
+        # Resolve target card using its stable `canonical_id` (`meta.note_id`, preserved
+        # across KiCad 9 Ctrl+V paste UUID regenerations!): selected > disk > last rendered.
         replace_selected = selected is not None
         if selected is not None:
-            target_id = selected.uuid
+            target_id = selected.canonical_id
             target_name = selected.meta.name
             target_source = selected.meta.source
             target_theme = selected.meta.theme
@@ -802,8 +846,11 @@ class SmartNoteCompanion(QObject):
                     if self._last_rendered_paste
                     else ""
                 )
-                n = next((item for item in disk_notes if item.uuid == last_id), disk_notes[-1])
-                target_id = n.uuid
+                n = next(
+                    (item for item in disk_notes if item.canonical_id == last_id or item.uuid == last_id),
+                    disk_notes[-1],
+                )
+                target_id = n.canonical_id
                 target_name = n.meta.name
                 target_source = n.meta.source
                 target_theme = n.meta.theme
@@ -825,14 +872,18 @@ class SmartNoteCompanion(QObject):
                 )
                 return
 
-        # If an external editor updated `<project>/smartnotes/<name>.md` more recently
-        # than KiCad's in-memory card, apply the external Markdown source, name & theme!
-        md_override = self._pending_md_overrides.pop(target_id, None)
-        if md_override is not None:
-            target_source = md_override.source
-            target_name = md_override.name or target_name
-            target_theme = md_override.theme
-            target_transparent = md_override.transparent_bg
+        # Always check for external `.md` edits (both pending watcher overrides and live on-disk
+        # `<project>/smartnotes/<name>.md`) so external edits ALWAYS refresh the card image!
+        target_source, target_name, target_theme, target_transparent = (
+            self._resolve_latest_md_fields(
+                target_id,
+                fallback_source=target_source,
+                fallback_name=target_name,
+                fallback_theme=target_theme,
+                fallback_transparent=target_transparent,
+                consume_override=True,
+            )
+        )
 
         # 4. Re-evaluate & re-render with the latest component values
         try:
@@ -936,17 +987,27 @@ class SmartNoteCompanion(QObject):
         if hit is not None:
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
+            hit_id = hit.canonical_id
+            edit_source, edit_name, edit_theme, edit_transparent = (
+                self._resolve_latest_md_fields(
+                    hit_id,
+                    fallback_source=hit.meta.source,
+                    fallback_name=hit.meta.name,
+                    fallback_theme=hit.meta.theme,
+                )
+            )
             self._edit_target_hwnd = win.hwnd
             self._edit_replace_selected = replace_selected
             self._edit_is_new_paste = False
             self._ensure_editor().open_note(
-                note_id=hit.uuid,
-                name=hit.meta.name,
-                source=hit.meta.source,
+                note_id=hit_id,
+                name=edit_name,
+                source=edit_source,
                 components=comps,
                 x_mm=hit.x,
                 y_mm=hit.y,
-                theme=hit.meta.theme,
+                theme=edit_theme,
+                transparent_bg=edit_transparent,
                 screen_pos=(screen_x, screen_y),
             )
 
@@ -1004,21 +1065,27 @@ class SmartNoteCompanion(QObject):
         if selected is not None:
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
-            md_override = self._pending_md_overrides.get(selected.uuid)
-            edit_source = md_override.source if md_override is not None else selected.meta.source
-            edit_name = (md_override.name if md_override is not None else "") or selected.meta.name
-            edit_theme = md_override.theme if md_override is not None else selected.meta.theme
+            sel_id = selected.canonical_id
+            edit_source, edit_name, edit_theme, edit_transparent = (
+                self._resolve_latest_md_fields(
+                    sel_id,
+                    fallback_source=selected.meta.source,
+                    fallback_name=selected.meta.name,
+                    fallback_theme=selected.meta.theme,
+                )
+            )
             self._edit_target_hwnd = hwnd
             self._edit_replace_selected = True
             self._edit_is_new_paste = False
             self._ensure_editor().open_note(
-                note_id=selected.uuid,
+                note_id=sel_id,
                 name=edit_name,
                 source=edit_source,
                 components=comps,
                 x_mm=selected.x,
                 y_mm=selected.y,
                 theme=edit_theme,
+                transparent_bg=edit_transparent,
                 screen_pos=(cursor.x(), cursor.y()),
             )
             return
@@ -1040,7 +1107,7 @@ class SmartNoteCompanion(QObject):
                     target = nearest
             else:
                 labels = [
-                    f"{i + 1}. {infer_note_name(n.meta.name, n.meta.source, n.uuid)} ({n.x:.1f}, {n.y:.1f})"
+                    f"{i + 1}. {infer_note_name(n.meta.name, n.meta.source, n.canonical_id)} ({n.x:.1f}, {n.y:.1f})"
                     for i, n in enumerate(notes)
                 ]
                 chosen, ok = QInputDialog.getItem(
@@ -1051,21 +1118,25 @@ class SmartNoteCompanion(QObject):
                 target = notes[labels.index(chosen)]
 
         comps = doc.get_components(recursive=True)
-        md_override = self._pending_md_overrides.get(target.uuid)
-        edit_source = md_override.source if md_override is not None else target.meta.source
-        edit_name = (md_override.name if md_override is not None else "") or target.meta.name
-        edit_theme = md_override.theme if md_override is not None else target.meta.theme
+        tgt_id = target.canonical_id
+        edit_source, edit_name, edit_theme, edit_transparent = self._resolve_latest_md_fields(
+            tgt_id,
+            fallback_source=target.meta.source,
+            fallback_name=target.meta.name,
+            fallback_theme=target.meta.theme,
+        )
         self._edit_target_hwnd = 0
         self._edit_replace_selected = False
         self._edit_is_new_paste = False
         self._ensure_editor().open_note(
-            note_id=target.uuid,
+            note_id=tgt_id,
             name=edit_name,
             source=edit_source,
             components=comps,
             x_mm=target.x,
             y_mm=target.y,
             theme=edit_theme,
+            transparent_bg=edit_transparent,
             screen_pos=(cursor.x(), cursor.y()),
         )
 

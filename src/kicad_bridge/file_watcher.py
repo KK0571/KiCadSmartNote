@@ -115,10 +115,11 @@ def recalculate_schematic(
             continue
 
         dpr = max(1.0, float(note.meta.dpi) / 96.0) if note.meta.dpi else 4.0
+        stable_id = note.canonical_id
         rendered_card, new_meta, _ = renderer.render_smartnote(  # type: ignore[attr-defined]
             note.meta.source,
             components,
-            note_id=note.uuid,
+            note_id=stable_id,
             name=note.meta.name,
             theme=note.meta.theme,
             dpr=dpr,
@@ -127,7 +128,7 @@ def recalculate_schematic(
 
         # Keep user's exact dragged position (note.x, note.y) intact!
         doc.upsert_smartnote(
-            note_id=note.uuid,
+            note_id=stable_id,
             x=note.x,
             y=note.y,
             scale=rendered_card.kicad_scale,
@@ -135,7 +136,7 @@ def recalculate_schematic(
             meta=new_meta,
         )
         dirty = True
-        summary.updated_note_ids.append(note.uuid)
+        summary.updated_note_ids.append(stable_id)
         summary.changed_refs.update(changed)
         for mref in missing:
             if mref not in summary.missing_refs:

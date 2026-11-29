@@ -457,24 +457,10 @@ class TestUpdateAndPasteSync:
         server = QLocalServer()
         assert server.listen(server_name)
         received: list[str] = []
-
-        def _on_conn() -> None:
-            sock = server.nextPendingConnection()
-            if sock is not None:
-                if sock.bytesAvailable() > 0 or sock.waitForReadyRead(300):
-                    received.append(bytes(sock.readAll()).decode("utf-8"))
-                sock.write(b"OK\n")
-                sock.flush()
-                sock.waitForBytesWritten(200)
-                sock.disconnectFromServer()
-                sock.deleteLater()
-
-        server.newConnection.connect(_on_conn)
         try:
             sch_path = tmp_path / "demo.kicad_sch"
             sch_path.write_text("(kicad_sch)", encoding="utf-8")
             import threading
-            import time
 
             result_holder: list[bool] = []
             t = threading.Thread(
@@ -485,12 +471,17 @@ class TestUpdateAndPasteSync:
                 )
             )
             t.start()
-            deadline = time.monotonic() + 2.0
-            while t.is_alive() and time.monotonic() < deadline:
-                app.processEvents()
-                time.sleep(0.01)
-            t.join(timeout=1.0)
-            app.processEvents()
+            if server.waitForNewConnection(1500):
+                sock = server.nextPendingConnection()
+                if sock is not None:
+                    if sock.bytesAvailable() > 0 or sock.waitForReadyRead(500):
+                        received.append(bytes(sock.readAll()).decode("utf-8"))
+                    sock.write(b"OK\n")
+                    sock.flush()
+                    sock.waitForBytesWritten(300)
+                    sock.disconnectFromServer()
+                    sock.deleteLater()
+            t.join(timeout=2.0)
             assert result_holder == [True]
             assert len(received) == 1
             assert "demo.kicad_sch" in received[0]

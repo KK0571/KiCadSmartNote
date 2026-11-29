@@ -362,3 +362,101 @@ class TestBidirectionalWatcherIntegration:
         assert meta_out.source == "New External MD Text {{ R11 }}"
         assert meta_out.theme == "dark"
 
+    def test_kicad9_ctrl_v_regenerated_uuid_still_matches_md_without_duplicates(
+        self, tmp_path: Path
+    ) -> None:
+        from kicad_bridge.sexpr_parser import SmartNoteImage, extract_smartnote_meta
+        from main import SmartNoteCompanion
+
+        canonical_id = "c55981fb-47e5-4546-a093-1224f98c902d"
+        kicad_pasted_uuid = "99999999-8888-4777-8666-555555555555"
+
+        sch = _make_project_with_note(
+            tmp_path, note_id=canonical_id, source="### 滤波参数计算\nOld text {{ R11 }}"
+        )
+        # Simulate KiCad 9 Ctrl+V regenerating the S-expr `(uuid ...)` while PNG `tEXt` keeps `canonical_id`
+        sch.write_text(
+            sch.read_text(encoding="utf-8").replace(canonical_id, kicad_pasted_uuid, 1),
+            encoding="utf-8",
+        )
+        doc_before = SchematicDocument.load(sch)
+        notes_before = doc_before.list_smartnotes()
+        assert len(notes_before) == 1
+        assert notes_before[0].uuid == kicad_pasted_uuid
+        assert notes_before[0].meta.note_id == canonical_id
+        assert notes_before[0].canonical_id == canonical_id
+
+        # Create `<project>/smartnotes/滤波参数计算.md` and externally edit it
+        md_path, _ = write_note_markdown(
+            sch,
+            note_id=canonical_id,
+            name="滤波参数计算",
+            source="### 滤波参数计算\nExternal Edit v2: {{ R11 }}",
+        )
+        assert md_path.name == "滤波参数计算.md"
+
+        # 1. Reverse sync must update the existing image IN PLACE (no duplicate image node!)
+        renderer = _MockRenderer()
+        res = sync_markdown_to_schematic(md_path, sch, renderer)
+        assert res.updated is True
+        assert res.wrote_schematic is True
+        notes_after = SchematicDocument.load(sch).list_smartnotes()
+        assert len(notes_after) == 1
+        assert notes_after[0].uuid == kicad_pasted_uuid
+        assert notes_after[0].meta.note_id == canonical_id
+        assert "External Edit v2" in notes_after[0].meta.source
+
+        # 2. Clicking `↻ 更新` on the KiCad-RAM old card (with regenerated S-expr UUID)
+        #    reads the fresh external `.md` even when `_pending_md_overrides` is empty,
+        #    and NEVER creates `滤波参数计算_2.md`!
+        stale_kicad_ram_card = SmartNoteImage(
+            uuid=kicad_pasted_uuid,
+            x=notes_before[0].x,
+            y=notes_before[0].y,
+            scale=notes_before[0].scale,
+            png_bytes=notes_before[0].png_bytes,
+            meta=SmartNoteMeta(
+                note_id=canonical_id,
+                name="滤波参数计算",
+                source="### 滤波参数计算\nOld text {{ R11 }}",
+            ),
+            span=notes_before[0].span,
+        )
+        pasted: list[dict[str, object]] = []
+
+        class _FakeBridge:
+            def inspect_selected_smartnote(self, _hwnd: int):
+                return stale_kicad_ram_card
+
+            def trigger_kicad_save(
+                self, _hwnd: int, wait_sec: float = 0.25, schematic_path: Path | None = None
+            ) -> None:
+                pass
+
+            def paste_smartnote_into_kicad(self, _hwnd: int, **kwargs: object) -> bool:
+                pasted.append(kwargs)
+                return True
+
+        companion = SmartNoteCompanion.__new__(SmartNoteCompanion)
+        companion._schematic_path = sch
+        companion._clipboard_bridge = _FakeBridge()  # type: ignore[assignment]
+        companion._renderer = renderer  # type: ignore[assignment]
+        companion._watcher = None
+        companion._last_rendered_paste = None
+        companion._pending_md_overrides = {}  # Intentionally empty to test live disk `.md` read!
+        companion._ensure_schematic_bound = lambda: True  # type: ignore[method-assign]
+        companion._active_kicad_hwnd = lambda: 12345  # type: ignore[method-assign]
+        companion._notify = lambda _t, _m: None  # type: ignore[method-assign]
+
+        companion.update_selected_note()
+        assert len(pasted) == 1
+        out_meta = extract_smartnote_meta(pasted[0]["png_bytes"])  # type: ignore[arg-type]
+        assert out_meta is not None
+        assert out_meta.note_id == canonical_id
+        assert "External Edit v2" in out_meta.source
+
+        # Confirm zero duplicate `滤波参数计算_2.md` files were created!
+        md_files = sorted(p.name for p in smartnotes_dir_for(sch).glob("*.md"))
+        assert md_files == ["滤波参数计算.md"]
+
+
