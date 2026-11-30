@@ -8,7 +8,7 @@ Plugin & Companion Features:
      directly onto the live KiCad canvas (`Ctrl+V`, supports `Ctrl+Z` undo!).
    - `Alt+E` / Menu「编辑选中 SmartNote」: inspect the selected card in KiCad via
      clipboard S-expr (`Ctrl+C`), open its exact `tEXt` source in Floating Editor,
-     and replace live on blur / `Ctrl+Enter`.
+     and replace live on `Ctrl+Enter` / `Esc` / 「完成渲染」.
    - `Alt+U` / Menu「更新选中 SmartNote」: auto-save latest component edits (`Ctrl+S`),
      inspect the selected card, recalculate & re-render its 4x PNG, and replace live!
    - `Alt+R` / Menu「更新图纸全部 SmartNote」: batch recalculate all cards on disk.
@@ -99,9 +99,9 @@ from kicad_bridge.markdown_sync import (  # noqa: E402
     smartnotes_dir_for,
     write_note_markdown,
 )
-from kicad_bridge.sexpr_parser import SchematicDocument  # noqa: E402
+from kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, SchematicDocument, normalize_bg_mode  # noqa: E402
 from ui.card_renderer import CardRenderer  # noqa: E402
-from ui.docked_menubar import DockedKiCadMenuBar  # noqa: E402
+from ui.docked_menubar import DockedKiCadMenuBar, build_bg_mode_submenu  # noqa: E402
 from ui.floating_editor import EditorCommitPayload, FloatingEditorWindow  # noqa: E402
 
 # Win32 constants for global hotkeys and low-level mouse double-click hook
@@ -311,11 +311,13 @@ class SmartNoteCompanion(QObject):
         self._edit_is_new_paste: bool = False
         self._last_rendered_paste: dict[str, object] | None = None
         self._pending_md_overrides: dict[str, MarkdownSyncResult] = {}
+        self._default_bg_mode: str = DEFAULT_BG_MODE
+        self._tray_bg_actions: dict[str, QAction] = {}
 
         self._renderer = CardRenderer(dpr=4.0)
         self._renderer.render(
             "### Warmup\n$$H(j\\omega)=\\frac{1}{1+j\\omega RC}$$\n| A | B |\n|---|---|\n| 1 | 2 |",
-            status_text="✓ Synced",
+            status_text="",
         )
 
         self._editor: FloatingEditorWindow | None = None
@@ -425,9 +427,46 @@ class SmartNoteCompanion(QObject):
 
     def _ensure_editor(self) -> FloatingEditorWindow:
         if self._editor is None:
-            self._editor = FloatingEditorWindow()
-            self._editor.commitRequested.connect(self._on_editor_commit)
+            editor = FloatingEditorWindow()
+            editor.commitRequested.connect(self._on_editor_commit)
+            editor.visibilityChanged.connect(self._on_editor_visibility_changed)
+            editor.bgModeChanged.connect(self._on_bg_mode_changed)
+
+            bar = editor.menu_bar
+            bar.addRequested.connect(self.open_new_note)
+            bar.editSelectedRequested.connect(self.open_edit_note)
+            bar.updateSelectedRequested.connect(self.update_selected_note)
+            bar.updateAllRequested.connect(lambda: self.recalc_now(force=True))
+            bar.pasteLatestRequested.connect(self.paste_latest_note)
+            bar.openNotesDirRequested.connect(self.open_smartnotes_dir)
+            bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
+            bar.watchToggled.connect(self._on_watch_toggled)
+            bar.bgModeChanged.connect(self._on_bg_mode_changed)
+            bar.quitRequested.connect(self.shutdown)
+            if self._schematic_path is not None:
+                bar.set_schematic_label(self._schematic_path.name)
+            if self._tray is not None:
+                bar.set_watch_checked(self._act_watch.isChecked())
+            bar.set_bg_mode_checked(self._default_bg_mode)
+
+            self._editor = editor
         return self._editor
+
+    def _on_bg_mode_changed(self, bg_mode: str) -> None:
+        resolved = normalize_bg_mode(bg_mode)
+        self._default_bg_mode = resolved
+        for mode, act in self._tray_bg_actions.items():
+            act.blockSignals(True)
+            act.setChecked(mode == resolved)
+            act.blockSignals(False)
+        if self._dock_bar is not None:
+            self._dock_bar.set_bg_mode_checked(resolved)
+        if self._editor is not None:
+            self._editor.set_bg_mode(resolved)
+
+    def _on_editor_visibility_changed(self, visible: bool) -> None:
+        if self._dock_bar is not None:
+            self._dock_bar.set_suspended(visible)
 
     def _active_kicad_hwnd(self) -> int:
         fg = get_foreground_kicad_window()
@@ -475,6 +514,7 @@ class SmartNoteCompanion(QObject):
         bar.openNotesDirRequested.connect(self.open_smartnotes_dir)
         bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
         bar.watchToggled.connect(self._on_watch_toggled)
+        bar.bgModeChanged.connect(self._on_bg_mode_changed)
         bar.quitRequested.connect(self.shutdown)
         bar.kicadTitleChanged.connect(
             lambda title: self._try_auto_bind_active_kicad(title, silent=True)
@@ -533,6 +573,10 @@ class SmartNoteCompanion(QObject):
         self._act_watch.toggled.connect(self._on_watch_toggled)
         menu.addAction(self._act_watch)
 
+        self._tray_bg_actions = build_bg_mode_submenu(
+            menu, self._on_bg_mode_changed, initial_mode=self._default_bg_mode
+        )
+
         menu.addSeparator()
         act_quit = QAction("退出 SmartNote", menu)
         act_quit.triggered.connect(self.shutdown)
@@ -589,6 +633,8 @@ class SmartNoteCompanion(QObject):
             self._tray.setToolTip(f"KiCad SmartNote — {resolved.name}")
         if self._dock_bar is not None:
             self._dock_bar.set_schematic_label(resolved.name)
+        if self._editor is not None:
+            self._editor.menu_bar.set_schematic_label(resolved.name)
         if not silent:
             self._notify("已绑定原理图", f"当前原理图: {resolved.name}")
         else:
@@ -616,6 +662,8 @@ class SmartNoteCompanion(QObject):
             self._act_watch.blockSignals(False)
         if self._dock_bar is not None:
             self._dock_bar.set_watch_checked(checked)
+        if self._editor is not None:
+            self._editor.menu_bar.set_watch_checked(checked)
         if self._watcher is None:
             return
         if checked:
@@ -638,7 +686,8 @@ class SmartNoteCompanion(QObject):
                         "name": fresh.meta.name,
                         "source": fresh.meta.source,
                         "theme": fresh.meta.theme,
-                        "transparent_bg": False,
+                        "bg_mode": fresh.meta.bg_mode,
+                        "transparent_bg": fresh.meta.bg_mode == "transparent",
                         "x": fresh.x,
                         "y": fresh.y,
                         "scale": fresh.scale,
@@ -681,7 +730,8 @@ class SmartNoteCompanion(QObject):
         source: str,
         name: str = "",
         theme: str = "light",
-        transparent_bg: bool = False,
+        bg_mode: str | None = None,
+        transparent_bg: bool | None = None,
     ) -> Path | None:
         if self._schematic_path is None:
             return None
@@ -692,6 +742,7 @@ class SmartNoteCompanion(QObject):
                 source=source,
                 name=name,
                 theme=theme,
+                bg_mode=bg_mode,
                 transparent_bg=transparent_bg,
             )
             if self._watcher is not None:
@@ -726,10 +777,10 @@ class SmartNoteCompanion(QObject):
         fallback_source: str,
         fallback_name: str,
         fallback_theme: str,
-        fallback_transparent: bool = False,
+        fallback_bg_mode: str = DEFAULT_BG_MODE,
         consume_override: bool = False,
-    ) -> tuple[str, str, str, bool]:
-        """Return `(source, name, theme, transparent_bg)`, preferring external `.md` edits if present."""
+    ) -> tuple[str, str, str, str]:
+        """Return `(source, name, theme, bg_mode)`, preferring external `.md` edits if present."""
         md_override = (
             self._pending_md_overrides.pop(note_id, None)
             if consume_override
@@ -740,7 +791,7 @@ class SmartNoteCompanion(QObject):
                 md_override.source,
                 md_override.name or fallback_name,
                 md_override.theme,
-                md_override.transparent_bg,
+                normalize_bg_mode(md_override.bg_mode, md_override.transparent_bg),
             )
         if self._schematic_path is not None:
             disk_md = find_existing_note_markdown(self._schematic_path, note_id)
@@ -754,23 +805,25 @@ class SmartNoteCompanion(QObject):
                             parsed_md.source,
                             parsed_md.name or fallback_name,
                             parsed_md.theme,
-                            parsed_md.transparent_bg,
+                            normalize_bg_mode(parsed_md.bg_mode, parsed_md.transparent_bg),
                         )
                 except OSError:
                     pass
-        return fallback_source, fallback_name, fallback_theme, fallback_transparent
+        return fallback_source, fallback_name, fallback_theme, normalize_bg_mode(fallback_bg_mode)
 
     def _on_markdown_synced(self, result: MarkdownSyncResult) -> None:
         """Handle external `.md` edit reverse-synced by `SchematicWatcher`."""
         if not result.updated:
             return
         self._pending_md_overrides[result.note_id] = result
+        resolved_bg = normalize_bg_mode(result.bg_mode, result.transparent_bg)
         self._last_rendered_paste = {
             "note_uuid": result.note_id,
             "name": result.name,
             "source": result.source,
             "theme": result.theme,
-            "transparent_bg": result.transparent_bg,
+            "bg_mode": resolved_bg,
+            "transparent_bg": resolved_bg == "transparent",
             "x": result.x,
             "y": result.y,
             "scale": result.scale,
@@ -836,7 +889,7 @@ class SmartNoteCompanion(QObject):
             target_name = selected.meta.name
             target_source = selected.meta.source
             target_theme = selected.meta.theme
-            target_transparent = False
+            target_bg_mode = normalize_bg_mode(selected.meta.bg_mode)
             target_x, target_y = selected.x, selected.y
         else:
             disk_notes = doc.list_smartnotes()
@@ -854,7 +907,7 @@ class SmartNoteCompanion(QObject):
                 target_name = n.meta.name
                 target_source = n.meta.source
                 target_theme = n.meta.theme
-                target_transparent = False
+                target_bg_mode = normalize_bg_mode(n.meta.bg_mode)
                 target_x, target_y = n.x, n.y
             elif self._last_rendered_paste is not None and self._last_rendered_paste.get("source"):
                 d = self._last_rendered_paste
@@ -862,7 +915,10 @@ class SmartNoteCompanion(QObject):
                 target_name = str(d.get("name", ""))
                 target_source = str(d["source"])
                 target_theme = str(d.get("theme", "light"))
-                target_transparent = bool(d.get("transparent_bg", False))
+                target_bg_mode = normalize_bg_mode(
+                    str(d["bg_mode"]) if "bg_mode" in d else None,
+                    bool(d["transparent_bg"]) if "transparent_bg" in d and "bg_mode" not in d else None,
+                )
                 target_x = float(d["x"])
                 target_y = float(d["y"])
             else:
@@ -874,13 +930,13 @@ class SmartNoteCompanion(QObject):
 
         # Always check for external `.md` edits (both pending watcher overrides and live on-disk
         # `<project>/smartnotes/<name>.md`) so external edits ALWAYS refresh the card image!
-        target_source, target_name, target_theme, target_transparent = (
+        target_source, target_name, target_theme, target_bg_mode = (
             self._resolve_latest_md_fields(
                 target_id,
                 fallback_source=target_source,
                 fallback_name=target_name,
                 fallback_theme=target_theme,
-                fallback_transparent=target_transparent,
+                fallback_bg_mode=target_bg_mode,
                 consume_override=True,
             )
         )
@@ -893,7 +949,7 @@ class SmartNoteCompanion(QObject):
                 note_id=target_id,
                 name=target_name,
                 theme=target_theme,
-                transparent_bg=target_transparent,
+                bg_mode=target_bg_mode,
                 dpr=4.0,
                 show_status=True,
             )
@@ -903,11 +959,12 @@ class SmartNoteCompanion(QObject):
                 comps,
                 note_id=target_id,
                 theme=target_theme,
-                transparent_bg=target_transparent,
+                transparent_bg=(target_bg_mode == "transparent"),
                 dpr=4.0,
                 show_status=True,
             )
             meta.name = target_name
+            meta.bg_mode = target_bg_mode
 
         # 5. Update cached latest paste payload + live-paste into KiCad
         self._last_rendered_paste = {
@@ -915,7 +972,8 @@ class SmartNoteCompanion(QObject):
             "name": target_name,
             "source": target_source,
             "theme": target_theme,
-            "transparent_bg": target_transparent,
+            "bg_mode": target_bg_mode,
+            "transparent_bg": target_bg_mode == "transparent",
             "x": target_x,
             "y": target_y,
             "scale": card.kicad_scale,
@@ -926,7 +984,7 @@ class SmartNoteCompanion(QObject):
             target_source,
             name=target_name,
             theme=target_theme,
-            transparent_bg=target_transparent,
+            bg_mode=target_bg_mode,
         )
         self._clipboard_bridge.paste_smartnote_into_kicad(
             hwnd,
@@ -988,12 +1046,13 @@ class SmartNoteCompanion(QObject):
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
             hit_id = hit.canonical_id
-            edit_source, edit_name, edit_theme, edit_transparent = (
+            edit_source, edit_name, edit_theme, edit_bg_mode = (
                 self._resolve_latest_md_fields(
                     hit_id,
                     fallback_source=hit.meta.source,
                     fallback_name=hit.meta.name,
                     fallback_theme=hit.meta.theme,
+                    fallback_bg_mode=hit.meta.bg_mode,
                 )
             )
             self._edit_target_hwnd = win.hwnd
@@ -1007,7 +1066,7 @@ class SmartNoteCompanion(QObject):
                 x_mm=hit.x,
                 y_mm=hit.y,
                 theme=edit_theme,
-                transparent_bg=edit_transparent,
+                bg_mode=edit_bg_mode,
                 screen_pos=(screen_x, screen_y),
             )
 
@@ -1041,6 +1100,7 @@ class SmartNoteCompanion(QObject):
             x_mm=x_mm,
             y_mm=y_mm,
             theme="light",
+            bg_mode=self._default_bg_mode,
             screen_pos=(cursor.x(), cursor.y()),
         )
 
@@ -1066,12 +1126,13 @@ class SmartNoteCompanion(QObject):
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
             sel_id = selected.canonical_id
-            edit_source, edit_name, edit_theme, edit_transparent = (
+            edit_source, edit_name, edit_theme, edit_bg_mode = (
                 self._resolve_latest_md_fields(
                     sel_id,
                     fallback_source=selected.meta.source,
                     fallback_name=selected.meta.name,
                     fallback_theme=selected.meta.theme,
+                    fallback_bg_mode=selected.meta.bg_mode,
                 )
             )
             self._edit_target_hwnd = hwnd
@@ -1085,7 +1146,7 @@ class SmartNoteCompanion(QObject):
                 x_mm=selected.x,
                 y_mm=selected.y,
                 theme=edit_theme,
-                transparent_bg=edit_transparent,
+                bg_mode=edit_bg_mode,
                 screen_pos=(cursor.x(), cursor.y()),
             )
             return
@@ -1119,11 +1180,12 @@ class SmartNoteCompanion(QObject):
 
         comps = doc.get_components(recursive=True)
         tgt_id = target.canonical_id
-        edit_source, edit_name, edit_theme, edit_transparent = self._resolve_latest_md_fields(
+        edit_source, edit_name, edit_theme, edit_bg_mode = self._resolve_latest_md_fields(
             tgt_id,
             fallback_source=target.meta.source,
             fallback_name=target.meta.name,
             fallback_theme=target.meta.theme,
+            fallback_bg_mode=target.meta.bg_mode,
         )
         self._edit_target_hwnd = 0
         self._edit_replace_selected = False
@@ -1136,7 +1198,7 @@ class SmartNoteCompanion(QObject):
             x_mm=target.x,
             y_mm=target.y,
             theme=edit_theme,
-            transparent_bg=edit_transparent,
+            bg_mode=edit_bg_mode,
             screen_pos=(cursor.x(), cursor.y()),
         )
 
@@ -1148,20 +1210,22 @@ class SmartNoteCompanion(QObject):
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
             note_name = payload.name.strip() or infer_note_name("", payload.source, payload.note_id)
+            resolved_bg = normalize_bg_mode(payload.bg_mode, payload.transparent_bg)
             card, meta, _ = self._renderer.render_smartnote(
                 payload.source,
                 comps,
                 note_id=payload.note_id,
                 name=note_name,
                 theme=payload.theme,
-                transparent_bg=payload.transparent_bg,
+                bg_mode=resolved_bg,
                 dpr=4.0,
                 show_status=True,
             )
             LOG.info(
-                "rendered note=%s name=%s %dx%d px (%.1f ms) target_hwnd=%s new_paste=%s replace=%s",
+                "rendered note=%s name=%s bg=%s %dx%d px (%.1f ms) target_hwnd=%s new_paste=%s replace=%s",
                 meta.note_id,
                 note_name,
+                resolved_bg,
                 card.width_px,
                 card.height_px,
                 card.render_time_ms,
@@ -1175,7 +1239,8 @@ class SmartNoteCompanion(QObject):
                 "name": note_name,
                 "source": payload.source,
                 "theme": payload.theme,
-                "transparent_bg": payload.transparent_bg,
+                "bg_mode": resolved_bg,
+                "transparent_bg": resolved_bg == "transparent",
                 "x": payload.x_mm,
                 "y": payload.y_mm,
                 "scale": card.kicad_scale,
@@ -1187,7 +1252,7 @@ class SmartNoteCompanion(QObject):
                 payload.source,
                 name=note_name,
                 theme=payload.theme,
-                transparent_bg=payload.transparent_bg,
+                bg_mode=resolved_bg,
             )
 
             # Live KiCad paste mode (Add or Edit-Selected): enters KiCad's live canvas & Undo stack!

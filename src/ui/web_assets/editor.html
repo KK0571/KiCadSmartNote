@@ -11,7 +11,7 @@
 <body data-mode="render" data-theme="light">
   <!-- Offscreen High-DPI Render Stage -->
   <div id="sn-render-stage">
-    <article id="sn-card-root" class="sn-card" data-bg="solid">
+    <article id="sn-card-root" class="sn-card" data-bg="translucent">
       <div id="sn-error-corner" class="sn-badge-error" style="display: none;"></div>
       <div id="sn-card-body" class="sn-card-body"></div>
       <footer id="sn-card-footer" class="sn-card-footer"></footer>
@@ -22,7 +22,6 @@
   <div id="sn-editor-shell">
     <header class="sn-toolbar">
       <div class="sn-toolbar-left">
-        <span class="sn-toolbar-title">SmartNote</span>
         <label class="sn-name-field" title="设置卡片名称（对应项目目录 smartnotes/<名称>.md，留空自动取首行标题）">
           <span class="sn-name-label">名称</span>
           <input id="sn-note-name" class="sn-name-input" type="text" maxlength="60" placeholder="如 RC滤波计算（留空取首行标题）" autocomplete="off" spellcheck="false" />
@@ -31,7 +30,7 @@
       </div>
       <div class="sn-toolbar-actions">
         <span class="sn-shortcut-hint">@ / {{ 补全 · Ctrl+Enter 渲染</span>
-        <button id="sn-bg-toggle" class="sn-btn" type="button">白底</button>
+        <button id="sn-bg-toggle" class="sn-btn" type="button" title="切换卡片底纹：半透明浅底 / 全透明底 / 纯白底">半透明</button>
         <button id="sn-theme-toggle" class="sn-btn" type="button">暗色</button>
         <button id="sn-commit-btn" class="sn-btn" type="button">完成渲染</button>
       </div>
@@ -41,13 +40,14 @@
         <div id="sn-cm-container"></div>
       </section>
       <section class="sn-preview-pane">
-        <article id="sn-preview-card" class="sn-card" data-bg="solid">
+        <article id="sn-preview-card" class="sn-card" data-bg="translucent">
           <div id="sn-preview-error-corner" class="sn-badge-error" style="display: none;"></div>
           <div id="sn-preview-body" class="sn-card-body"></div>
           <footer id="sn-preview-footer" class="sn-card-footer"></footer>
         </article>
       </section>
     </main>
+    <div id="sn-resize-grip" class="sn-resize-grip" title="拖动调整编辑窗大小" aria-hidden="true"></div>
   </div>
 
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>

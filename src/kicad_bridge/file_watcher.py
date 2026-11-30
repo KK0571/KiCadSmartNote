@@ -116,15 +116,28 @@ def recalculate_schematic(
 
         dpr = max(1.0, float(note.meta.dpi) / 96.0) if note.meta.dpi else 4.0
         stable_id = note.canonical_id
-        rendered_card, new_meta, _ = renderer.render_smartnote(  # type: ignore[attr-defined]
-            note.meta.source,
-            components,
-            note_id=stable_id,
-            name=note.meta.name,
-            theme=note.meta.theme,
-            dpr=dpr,
-            show_status=True,
-        )
+        try:
+            rendered_card, new_meta, _ = renderer.render_smartnote(  # type: ignore[attr-defined]
+                note.meta.source,
+                components,
+                note_id=stable_id,
+                name=note.meta.name,
+                theme=note.meta.theme,
+                bg_mode=note.meta.bg_mode,
+                dpr=dpr,
+                show_status=True,
+            )
+        except TypeError:
+            rendered_card, new_meta, _ = renderer.render_smartnote(  # type: ignore[attr-defined]
+                note.meta.source,
+                components,
+                note_id=stable_id,
+                name=note.meta.name,
+                theme=note.meta.theme,
+                dpr=dpr,
+                show_status=True,
+            )
+            new_meta.bg_mode = note.meta.bg_mode
 
         # Keep user's exact dragged position (note.x, note.y) intact!
         doc.upsert_smartnote(

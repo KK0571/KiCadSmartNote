@@ -34,7 +34,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from engine.evaluator import TemplateResult
-from kicad_bridge.sexpr_parser import SchematicDocument, SmartNoteMeta
+from kicad_bridge.sexpr_parser import (
+    DEFAULT_BG_MODE,
+    SchematicDocument,
+    SmartNoteMeta,
+    normalize_bg_mode,
+)
 
 SMARTNOTES_DIR_NAME = "smartnotes"
 
@@ -68,6 +73,7 @@ class MarkdownNoteFile:
     source: str
     name: str = ""
     theme: str = "light"
+    bg_mode: str = DEFAULT_BG_MODE
     transparent_bg: bool = False
     schematic: str = ""
 
@@ -82,6 +88,7 @@ class MarkdownSyncResult:
     source: str
     name: str = ""
     theme: str = "light"
+    bg_mode: str = DEFAULT_BG_MODE
     transparent_bg: bool = False
     updated: bool = False
     wrote_schematic: bool = False
@@ -155,10 +162,12 @@ def format_note_markdown(
     name: str = "",
     schematic_name: str = "",
     theme: str = "light",
-    transparent_bg: bool = False,
+    bg_mode: str | None = None,
+    transparent_bg: bool | None = None,
 ) -> str:
     """Serialize a SmartNote into a clean Markdown document with YAML frontmatter."""
     clean_theme = "dark" if str(theme).strip().lower() == "dark" else "light"
+    resolved_bg = normalize_bg_mode(bg_mode, transparent_bg)
     clean_name = str(name or "").strip()
     lines = ["---"]
     if clean_name:
@@ -167,7 +176,8 @@ def format_note_markdown(
     if schematic_name.strip():
         lines.append(f"schematic: {schematic_name.strip()}")
     lines.append(f"theme: {clean_theme}")
-    if transparent_bg:
+    lines.append(f"bg_mode: {resolved_bg}")
+    if resolved_bg == "transparent":
         lines.append("transparent_bg: true")
     lines.append("---")
     lines.append("")
@@ -189,7 +199,8 @@ def parse_note_markdown(
     name = ""
     schematic = fallback_schematic
     theme = "light"
-    transparent_bg = False
+    raw_bg_mode: str | None = None
+    raw_transparent: bool | None = None
     body = normalized
 
     match = _FRONTMATTER_RE.match(normalized)
@@ -211,8 +222,12 @@ def parse_note_markdown(
                 schematic = val
             elif key_l == "theme" and val.lower() in {"light", "dark"}:
                 theme = val.lower()
+            elif key_l == "bg_mode" and val:
+                raw_bg_mode = val.lower()
             elif key_l == "transparent_bg":
-                transparent_bg = val.lower() in {"true", "1", "yes", "on"}
+                raw_transparent = val.lower() in {"true", "1", "yes", "on"}
+
+    resolved_bg = normalize_bg_mode(raw_bg_mode, raw_transparent)
 
     # If frontmatter omitted `name` and filename is human-readable (not raw UUID), adopt stem as name
     if not name and path is not None and not _looks_like_uuid(path.stem):
@@ -225,7 +240,8 @@ def parse_note_markdown(
         source=body,
         name=name,
         theme=theme,
-        transparent_bg=transparent_bg,
+        bg_mode=resolved_bg,
+        transparent_bg=(resolved_bg == "transparent"),
         schematic=schematic,
     )
 
@@ -320,7 +336,8 @@ def write_note_markdown(
     source: str,
     name: str = "",
     theme: str = "light",
-    transparent_bg: bool = False,
+    bg_mode: str | None = None,
+    transparent_bg: bool | None = None,
 ) -> tuple[Path, bool]:
     """Write, rename, or update `<project>/smartnotes/<卡片名称>.md` only if content or name changed.
 
@@ -353,6 +370,7 @@ def write_note_markdown(
         name=effective_name,
         schematic_name=sch.name,
         theme=theme,
+        bg_mode=bg_mode,
         transparent_bg=transparent_bg,
     )
 
@@ -407,7 +425,7 @@ def export_schematic_notes_to_markdown(
             source=note.meta.source,
             name=note.meta.name,
             theme=note.meta.theme,
-            transparent_bg=False,
+            bg_mode=note.meta.bg_mode,
         )
         if did_write:
             written.append(md_path)
@@ -457,6 +475,7 @@ def sync_markdown_to_schematic(
         source=parsed.source,
         name=effective_name,
         theme=parsed.theme,
+        bg_mode=parsed.bg_mode,
         transparent_bg=parsed.transparent_bg,
     )
 
@@ -474,11 +493,12 @@ def sync_markdown_to_schematic(
         result.y = existing.y
         same_source = _normalize_newlines(existing.meta.source).strip("\n") == parsed.source
         same_theme = existing.meta.theme == parsed.theme
+        same_bg = normalize_bg_mode(existing.meta.bg_mode) == parsed.bg_mode
         existing_effective_name = infer_note_name(
             existing.meta.name, existing.meta.source, existing.uuid
         )
         same_name = (not parsed.name) or (parsed.name == existing_effective_name)
-        if not force and same_source and same_theme and same_name:
+        if not force and same_source and same_theme and same_bg and same_name:
             result.elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return result
         dpr = max(1.0, float(existing.meta.dpi) / 96.0) if existing.meta.dpi else 4.0
@@ -492,12 +512,12 @@ def sync_markdown_to_schematic(
             note_id=parsed.note_id,
             name=effective_name,
             theme=parsed.theme,
-            transparent_bg=parsed.transparent_bg,
+            bg_mode=parsed.bg_mode,
             dpr=dpr,
             show_status=True,
         )
     except TypeError:
-        # Compatibility with lightweight mock renderers in tests that don't accept `name=`
+        # Compatibility with lightweight mock renderers in tests that don't accept `name=`/`bg_mode=`
         rendered_card, new_meta, eval_res = renderer.render_smartnote(  # type: ignore[attr-defined]
             parsed.source,
             components,
@@ -508,6 +528,7 @@ def sync_markdown_to_schematic(
             show_status=True,
         )
         new_meta.name = effective_name
+        new_meta.bg_mode = parsed.bg_mode
 
     result.updated = True
     result.scale = rendered_card.kicad_scale

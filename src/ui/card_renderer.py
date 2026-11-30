@@ -42,10 +42,12 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from engine.evaluator import ComponentInfo, TemplateResult, render_template  # noqa: E402
 from kicad_bridge.sexpr_parser import (  # noqa: E402
+    DEFAULT_BG_MODE,
     PNG_SIGNATURE,
     SMARTNOTE_PNG_KEYWORD,
     SmartNoteMeta,
     build_png_chunk,
+    normalize_bg_mode,
 )
 
 def _resolve_web_assets_dir() -> Path:
@@ -308,7 +310,8 @@ class CardRenderer:
         markdown: str,
         *,
         theme: str = "light",
-        transparent_bg: bool = False,
+        bg_mode: str | None = None,
+        transparent_bg: bool | None = None,
         status_type: str = "synced",
         status_text: str = "",
         error_badge: str = "",
@@ -318,6 +321,7 @@ class CardRenderer:
         meta: SmartNoteMeta | None = None,
     ) -> RenderedCard:
         """Render evaluated Markdown + KaTeX into a crisp 4x transparent PNG."""
+        resolved_bg = normalize_bg_mode(bg_mode, transparent_bg)
         # Guard against re-entrant render calls triggered from nested QEventLoops
         wait_deadline = time.perf_counter() + 3.0
         while self._rendering and time.perf_counter() < wait_deadline:
@@ -328,7 +332,7 @@ class CardRenderer:
             return self._render_impl(
                 markdown=markdown,
                 theme=theme,
-                transparent_bg=transparent_bg,
+                bg_mode=resolved_bg,
                 status_type=status_type,
                 status_text=status_text,
                 error_badge=error_badge,
@@ -345,7 +349,7 @@ class CardRenderer:
         *,
         markdown: str,
         theme: str,
-        transparent_bg: bool,
+        bg_mode: str,
         status_type: str,
         status_text: str,
         error_badge: str,
@@ -363,7 +367,8 @@ class CardRenderer:
         payload = {
             "markdown": markdown,
             "theme": theme,
-            "transparentBg": transparent_bg,
+            "bgMode": bg_mode,
+            "transparentBg": bg_mode == "transparent",
             "statusType": status_type,
             "statusText": status_text,
             "errorBadge": error_badge,
@@ -460,7 +465,8 @@ class CardRenderer:
         note_id: str = "",
         name: str = "",
         theme: str = "light",
-        transparent_bg: bool = False,
+        bg_mode: str | None = None,
+        transparent_bg: bool | None = None,
         dpr: float | None = None,
         max_width_px: int = 680,
         show_status: bool = True,
@@ -469,6 +475,7 @@ class CardRenderer:
         """Full Phase 1 + Phase 2 pipeline: evaluate expressions -> render 4x PNG -> embed tEXt meta."""
         eval_res = render_template(source, components)
         scale_dpr = float(dpr if dpr is not None else self._default_dpr)
+        resolved_bg = normalize_bg_mode(bg_mode, transparent_bg)
 
         if not eval_res.ok:
             status_type = "error"
@@ -482,7 +489,7 @@ class CardRenderer:
             meta_status = "stale"
         else:
             status_type = "synced"
-            status_text = "✓ Synced" if show_status else ""
+            status_text = ""
             error_badge = ""
             meta_status = "synced"
 
@@ -491,6 +498,7 @@ class CardRenderer:
             name=name.strip(),
             source=source,
             theme=theme,
+            bg_mode=resolved_bg,
             dpi=int(round(CSS_BASE_DPI * scale_dpr)),
             referenced_refs=list(eval_res.referenced_refs),
             last_values={
@@ -505,7 +513,7 @@ class CardRenderer:
         rendered = self.render(
             eval_res.rendered,
             theme=theme,
-            transparent_bg=transparent_bg,
+            bg_mode=resolved_bg,
             status_type=status_type,
             status_text=status_text,
             error_badge=error_badge,

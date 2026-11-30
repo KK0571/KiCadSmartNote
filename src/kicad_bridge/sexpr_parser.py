@@ -38,6 +38,23 @@ SMARTNOTE_PNG_KEYWORD = "KiCadSmartNote"
 _BASE64_LINE_WIDTH = 76
 
 
+VALID_BG_MODES = ("translucent", "transparent", "solid")
+DEFAULT_BG_MODE = "translucent"
+
+
+def normalize_bg_mode(bg_mode: str | None = None, transparent_bg: bool | None = None) -> str:
+    """Resolve canonical card background mode: `'translucent'` (default), `'transparent'`, or `'solid'`."""
+    if isinstance(bg_mode, str):
+        cleaned = bg_mode.strip().lower()
+        if cleaned in VALID_BG_MODES:
+            return cleaned
+    if transparent_bg is True:
+        return "transparent"
+    if transparent_bg is False:
+        return "solid"
+    return DEFAULT_BG_MODE
+
+
 @dataclass
 class SmartNoteMeta:
     """Metadata serialized into the PNG `tEXt` chunk of a SmartNote image."""
@@ -47,6 +64,7 @@ class SmartNoteMeta:
     name: str = ""
     version: int = 1
     theme: str = "light"
+    bg_mode: str = DEFAULT_BG_MODE
     dpi: int = 384
     referenced_refs: list[str] = field(default_factory=list)
     last_values: dict[str, str] = field(default_factory=dict)
@@ -60,6 +78,7 @@ class SmartNoteMeta:
             "name": self.name,
             "source": self.source,
             "theme": self.theme,
+            "bg_mode": normalize_bg_mode(self.bg_mode),
             "dpi": self.dpi,
             "referenced_refs": list(self.referenced_refs),
             "last_values": dict(self.last_values),
@@ -69,12 +88,18 @@ class SmartNoteMeta:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SmartNoteMeta:
+        raw_bg = data.get("bg_mode")
+        raw_trans = data.get("transparent_bg")
         return cls(
             version=int(data.get("version", 1)),
             note_id=str(data.get("note_id", "")),
             name=str(data.get("name", "")),
             source=str(data.get("source", "")),
             theme=str(data.get("theme", "light")),
+            bg_mode=normalize_bg_mode(
+                str(raw_bg) if raw_bg is not None else None,
+                bool(raw_trans) if raw_trans is not None else None,
+            ),
             dpi=int(data.get("dpi", 384)),
             referenced_refs=[str(r) for r in data.get("referenced_refs", [])],
             last_values={str(k): str(v) for k, v in data.get("last_values", {}).items()},

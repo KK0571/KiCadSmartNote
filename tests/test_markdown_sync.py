@@ -126,8 +126,19 @@ class TestMarkdownSyncCore:
         assert parsed.name == "分压网络计算"
         assert parsed.schematic == "rectifier.kicad_sch"
         assert parsed.theme == "dark"
+        assert parsed.bg_mode == "transparent"
         assert parsed.transparent_bg is True
         assert parsed.source == src
+
+        # Default formatted markdown uses translucent bg_mode and round-trips cleanly
+        translucent_md = format_note_markdown(
+            "bbbb1111-2222-3333-4444-555566667777",
+            "### 默认半透明",
+            name="默认底纹",
+        )
+        parsed_tl = parse_note_markdown(translucent_md)
+        assert parsed_tl.bg_mode == "translucent"
+        assert parsed_tl.transparent_bg is False
 
         # Plain markdown without frontmatter falls back to filename stem
         plain = parse_note_markdown("# Pure Note\nR11 = {{ R11 }}", path=Path("rc_filter.md"))

@@ -12,8 +12,10 @@
 
   /* Light CAD Schematic Theme (Default) — Opaque surface tints prevent ClearType alpha halos */
   --sn-card-bg: #ffffff;
+  --sn-card-bg-translucent: rgba(255, 255, 255, 0.78);
   --sn-card-bg-transparent: rgba(255, 255, 255, 0.0);
   --sn-card-border: #94a3b8;
+  --sn-card-border-translucent: rgba(148, 163, 184, 0.78);
   --sn-card-shadow: none;
   --sn-text: #1e293b;
   --sn-heading: #0f172a;
@@ -48,8 +50,10 @@
 
 [data-theme="dark"] {
   --sn-card-bg: #161b22;
+  --sn-card-bg-translucent: rgba(22, 27, 34, 0.80);
   --sn-card-bg-transparent: rgba(22, 27, 34, 0.0);
   --sn-card-border: #475569;
+  --sn-card-border-translucent: rgba(71, 85, 105, 0.80);
   --sn-card-shadow: none;
   --sn-text: #e2e8f0;
   --sn-heading: #f8fafc;
@@ -150,9 +154,42 @@ body[data-mode="editor"] #sn-render-stage {
   font-variant-numeric: tabular-nums;
 }
 
+.sn-card[data-bg="translucent"] {
+  background: var(--sn-card-bg-translucent);
+  border-color: var(--sn-card-border-translucent);
+  box-shadow: none;
+  --sn-math-bg: rgba(244, 247, 252, 0.72);
+  --sn-code-bg: rgba(241, 245, 249, 0.75);
+  --sn-quote-bg: rgba(245, 248, 255, 0.72);
+  --sn-table-header-bg: rgba(226, 232, 240, 0.72);
+  --sn-table-zebra: rgba(248, 250, 252, 0.45);
+}
+
+[data-theme="dark"] .sn-card[data-bg="translucent"] {
+  --sn-math-bg: rgba(26, 36, 56, 0.72);
+  --sn-code-bg: rgba(30, 41, 59, 0.75);
+  --sn-quote-bg: rgba(25, 35, 54, 0.72);
+  --sn-table-header-bg: rgba(30, 41, 59, 0.75);
+  --sn-table-zebra: rgba(28, 36, 50, 0.45);
+}
+
 .sn-card[data-bg="transparent"] {
   background: var(--sn-card-bg-transparent);
+  border-color: var(--sn-card-border-translucent);
   box-shadow: none;
+  --sn-math-bg: rgba(244, 247, 252, 0.22);
+  --sn-code-bg: rgba(241, 245, 249, 0.30);
+  --sn-quote-bg: rgba(245, 248, 255, 0.22);
+  --sn-table-header-bg: rgba(226, 232, 240, 0.28);
+  --sn-table-zebra: transparent;
+}
+
+[data-theme="dark"] .sn-card[data-bg="transparent"] {
+  --sn-math-bg: rgba(26, 36, 56, 0.28);
+  --sn-code-bg: rgba(30, 41, 59, 0.35);
+  --sn-quote-bg: rgba(25, 35, 54, 0.28);
+  --sn-table-header-bg: rgba(30, 41, 59, 0.35);
+  --sn-table-zebra: transparent;
 }
 
 /* Top-right prominent red error corner badge (PRD 2.4) */
@@ -409,25 +446,60 @@ body[data-mode="editor"] #sn-render-stage {
    ========================================================================== */
 
 #sn-editor-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
-  border: 1px solid var(--sn-card-border);
-  border-radius: 6px;
+  border: none;
+  border-radius: 0;
   overflow: hidden;
   background: var(--sn-editor-shell-bg);
+}
+
+.sn-resize-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  z-index: 20;
+  background: linear-gradient(
+    135deg,
+    transparent 0%,
+    transparent 44%,
+    var(--sn-card-border) 44%,
+    var(--sn-card-border) 53%,
+    transparent 53%,
+    transparent 67%,
+    var(--sn-card-border) 67%,
+    var(--sn-card-border) 76%,
+    transparent 76%
+  );
+  opacity: 0.7;
+}
+
+.sn-resize-grip:hover {
+  opacity: 1;
+}
+
+@media (max-width: 700px) {
+  .sn-shortcut-hint {
+    display: none;
+  }
 }
 
 .sn-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 10px;
+  padding: 5px 10px;
   background: var(--sn-editor-toolbar-bg);
   border-bottom: 1px solid var(--sn-rule);
   font-size: 12px;
   user-select: none;
+  cursor: move;
 }
 
 .sn-toolbar-left {
@@ -553,7 +625,9 @@ body[data-mode="editor"] #sn-render-stage {
 .sn-preview-pane {
   padding: 12px;
   overflow: auto;
-  background: var(--sn-editor-shell-bg);
+  background-color: var(--sn-editor-shell-bg);
+  background-image: radial-gradient(rgba(148, 163, 184, 0.35) 1px, transparent 1px);
+  background-size: 14px 14px;
   display: flex;
   align-items: flex-start;
   justify-content: flex-start;

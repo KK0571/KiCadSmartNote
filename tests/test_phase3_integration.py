@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QEventLoop, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, QPointF, QTimer, Qt
+from PySide6.QtGui import QMouseEvent
 
 from engine.evaluator import ComponentInfo
 from kicad_bridge.coord_mapper import (
@@ -214,7 +215,7 @@ class TestWatchdogAutoRecalc:
 
 
 class TestFloatingEditorAndCli:
-    def test_floating_editor_autocomplete_and_commit_on_blur(
+    def test_floating_editor_disables_blur_commit_by_default_and_commits_explicitly(
         self,
         renderer: CardRenderer,  # ensures QApplication is initialized
     ) -> None:
@@ -222,6 +223,7 @@ class TestFloatingEditorAndCli:
         try:
             commits: list[EditorCommitPayload] = []
             editor.commitRequested.connect(lambda payload: commits.append(payload))
+            assert editor.blur_commit_enabled is False
 
             comps = {
                 "R11": ComponentInfo(ref="R11", value="10k", pkg="0603", fields={"MPN": "RC0603"}),
@@ -240,18 +242,99 @@ class TestFloatingEditorAndCli:
             )
             assert editor.is_editing is True
 
-            # Verify CodeMirror 6 state matches opened content
+            # Verify CodeMirror 6 state matches opened content and no "Synced" footer badge is shown
             state = editor._run_js_json("window.SmartNoteApp.getEditorState()")
             assert state is not None
             assert state["name"] == "电源分压计算"
             assert "R11 / (R11 + R12)" in state["source"]
             assert state["theme"] == "dark"
             assert state["transparentBg"] is True
+            preview_footer = editor._run_js("document.getElementById('sn-preview-footer').textContent")
+            assert preview_footer == ""
 
-            # Trigger commit_and_close (same path as blur WindowDeactivate)
+            # Dragging the integrated top menu bar must move the floating editor window
+            start_pos = editor.pos()
+            bar = editor.menu_bar
+            press_ev = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(10, 10),
+                QPointF(start_pos.x() + 10, start_pos.y() + 10),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            move_ev = QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(60, 45),
+                QPointF(start_pos.x() + 60, start_pos.y() + 45),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            release_ev = QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(60, 45),
+                QPointF(start_pos.x() + 60, start_pos.y() + 45),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            bar.mousePressEvent(press_ev)
+            bar.mouseMoveEvent(move_ev)
+            bar.mouseReleaseEvent(release_ev)
+            assert editor.pos().x() == start_pos.x() + 50
+            assert editor.pos().y() == start_pos.y() + 35
+
+            # Dragging the bottom-right outer resize border must resize the editor (and respect minimum size)
+            before_geom = editor.geometry()
+            br_local = QPointF(editor.width() - 2, editor.height() - 2)
+            br_global = QPointF(before_geom.left() + br_local.x(), before_geom.top() + br_local.y())
+            editor.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    br_local,
+                    br_global,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            editor.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    QPointF(br_local.x() + 90, br_local.y() + 60),
+                    QPointF(br_global.x() + 90, br_global.y() + 60),
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            editor.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(br_local.x() + 90, br_local.y() + 60),
+                    QPointF(br_global.x() + 90, br_global.y() + 60),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            assert editor.width() == before_geom.width() + 90
+            assert editor.height() == before_geom.height() + 60
+            assert editor.minimumWidth() >= 560 and editor.minimumHeight() >= 360
+
+            # Losing focus (e.g. switching to a chip datasheet PDF) must NOT auto-commit or close
+            loop = QEventLoop()
+            editor.event(QEvent(QEvent.Type.WindowDeactivate))
+            editor._handle_blur_deactivate()
+            QTimer.singleShot(20, loop.quit)
+            loop.exec()
+            assert editor.is_editing is True
+            assert len(commits) == 0
+
+            # Explicit commit_and_close (button / Ctrl+Enter / Esc) still commits & closes cleanly
             editor.commit_and_close()
             # Process deferred QTimer.singleShot(0, ...) commit signal
-            loop = QEventLoop()
             QTimer.singleShot(20, loop.quit)
             loop.exec()
             assert editor.is_editing is False
@@ -277,6 +360,57 @@ class TestFloatingEditorAndCli:
             assert len(commits) == 1
         finally:
             editor.close()
+
+    def test_editor_visibility_suspends_dock_bar_and_close_button_cancels(
+        self,
+        renderer: CardRenderer,  # ensures QApplication is initialized
+        tmp_path: Path,
+    ) -> None:
+        from ui.docked_menubar import DockedKiCadMenuBar
+
+        dock = DockedKiCadMenuBar(prefs_path=tmp_path / "dock.json")
+        editor = FloatingEditorWindow()
+        try:
+            commits: list[EditorCommitPayload] = []
+            vis_events: list[bool] = []
+            editor.commitRequested.connect(commits.append)
+            editor.visibilityChanged.connect(vis_events.append)
+            editor.visibilityChanged.connect(dock.set_suspended)
+
+            assert dock.is_suspended is False
+            editor.open_note(
+                note_id="handoff-test-uuid",
+                source="### 悬浮菜单融合测试",
+                components={},
+                screen_pos=(200, 200),
+            )
+            assert dock.is_suspended is True
+            assert vis_events[-1] is True
+            # Default background mode is translucent (半透明浅底), switchable live via menu
+            assert editor._run_js("document.getElementById('sn-preview-card').dataset.bg") == "translucent"
+            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == "半透明"
+
+            editor.set_bg_mode("solid")
+            assert editor._run_js("document.getElementById('sn-preview-card').dataset.bg") == "solid"
+            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == "纯白底"
+
+            editor.set_bg_mode("transparent")
+            assert editor._run_js("document.getElementById('sn-preview-card').dataset.bg") == "transparent"
+            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == "透明底"
+
+            # Clicking integrated top-right ✕ closes editor without committing and restores dock bar
+            editor.menu_bar.closeEditorRequested.emit()
+            loop = QEventLoop()
+            QTimer.singleShot(20, loop.quit)
+            loop.exec()
+            assert editor.is_editing is False
+            assert editor.isVisible() is False
+            assert dock.is_suspended is False
+            assert vis_events[-1] is False
+            assert len(commits) == 0
+        finally:
+            editor.close()
+            dock.close()
 
     def test_cli_arg_parser(self) -> None:
         parser = build_arg_parser()

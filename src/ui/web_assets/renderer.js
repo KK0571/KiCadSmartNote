@@ -11,9 +11,26 @@
   let onCommitCallback = null;
   let pyBridge = null;
   let currentTheme = "light";
-  let currentTransparentBg = false;
+  let currentBgMode = "translucent";
   let currentNoteName = "";
   let previewDebounceTimer = null;
+
+  const BG_MODE_CYCLE = ["translucent", "transparent", "solid"];
+  const BG_MODE_LABELS = {
+    translucent: "半透明",
+    transparent: "透明底",
+    solid: "纯白底",
+  };
+
+  function normalizeBgMode(bgMode, transparentBg) {
+    if (typeof bgMode === "string") {
+      const m = bgMode.trim().toLowerCase();
+      if (BG_MODE_CYCLE.includes(m)) return m;
+    }
+    if (transparentBg === true) return "transparent";
+    if (transparentBg === false) return "solid";
+    return "translucent";
+  }
 
   /**
    * Escape HTML special characters for safe badge/error insertion.
@@ -122,7 +139,8 @@
     const {
       markdown = "",
       theme = "light",
-      transparentBg = false,
+      bgMode,
+      transparentBg,
       statusType = "synced",
       statusText = "",
       errorBadge = "",
@@ -131,8 +149,9 @@
 
     setTheme(theme);
 
+    const resolvedBg = normalizeBgMode(bgMode, transparentBg);
     const { cardEl, bodyEl, footerEl, errorEl } = elements;
-    cardEl.dataset.bg = transparentBg ? "transparent" : "solid";
+    cardEl.dataset.bg = resolvedBg;
     cardEl.style.maxWidth = `${Number(maxWidthPx) || 680}px`;
 
     bodyEl.innerHTML = renderMarkdownWithKatex(markdown);
@@ -172,12 +191,16 @@
     }
   }
 
-  function setTransparentBg(enabled) {
-    currentTransparentBg = Boolean(enabled);
+  function setBgMode(mode) {
+    currentBgMode = normalizeBgMode(mode, undefined);
     const bgBtn = document.getElementById("sn-bg-toggle");
     if (bgBtn) {
-      bgBtn.textContent = currentTransparentBg ? "透明底" : "白底";
+      bgBtn.textContent = BG_MODE_LABELS[currentBgMode] || "半透明";
     }
+  }
+
+  function setTransparentBg(enabled) {
+    setBgMode(Boolean(enabled) ? "transparent" : "solid");
   }
 
   function setMode(mode) {
@@ -262,14 +285,14 @@
     }
     previewDebounceTimer = setTimeout(() => {
       if (pyBridge && typeof pyBridge.requestPreview === "function") {
-        pyBridge.requestPreview(String(text || ""), currentTheme, currentTransparentBg);
+        pyBridge.requestPreview(String(text || ""), currentTheme, currentBgMode);
       } else {
         window.SmartNoteApp.renderPreview({
           markdown: text,
           theme: currentTheme,
-          transparentBg: currentTransparentBg,
+          bgMode: currentBgMode,
           statusType: "synced",
-          statusText: "预览",
+          statusText: "",
         });
       }
     }, 50);
@@ -295,7 +318,7 @@
       onCommitCallback(val);
     }
     if (pyBridge && typeof pyBridge.commit === "function") {
-      pyBridge.commit(val, currentTheme, currentTransparentBg, noteName);
+      pyBridge.commit(val, currentTheme, currentBgMode, noteName);
     }
   }
 
@@ -415,7 +438,9 @@
     const bgBtn = document.getElementById("sn-bg-toggle");
     if (bgBtn) {
       bgBtn.addEventListener("click", () => {
-        setTransparentBg(!currentTransparentBg);
+        const idx = BG_MODE_CYCLE.indexOf(currentBgMode);
+        const nextMode = BG_MODE_CYCLE[(idx + 1) % BG_MODE_CYCLE.length];
+        setBgMode(nextMode);
         triggerLivePreview(getEditorValue());
       });
     }
@@ -442,6 +467,30 @@
       });
     }
 
+    const toolbar = document.querySelector(".sn-toolbar");
+    if (toolbar) {
+      toolbar.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        if (e.target && e.target.closest("button, input, label, a, select, textarea")) {
+          return;
+        }
+        if (pyBridge && typeof pyBridge.startWindowDrag === "function") {
+          pyBridge.startWindowDrag();
+        }
+      });
+    }
+
+    const resizeGrip = document.getElementById("sn-resize-grip");
+    if (resizeGrip) {
+      resizeGrip.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        if (pyBridge && typeof pyBridge.startWindowResize === "function") {
+          pyBridge.startWindowResize("bottom-right");
+        }
+      });
+    }
+
     if (typeof window.QWebChannel === "function" && window.qt && window.qt.webChannelTransport) {
       new window.QWebChannel(window.qt.webChannelTransport, (channel) => {
         pyBridge = channel.objects.pyBridge || null;
@@ -453,6 +502,7 @@
   window.SmartNoteApp = {
     setMode,
     setTheme,
+    setBgMode,
     setTransparentBg,
     setNoteName,
     getNoteName,
@@ -466,7 +516,8 @@
         name: getNoteName(),
         source: getEditorValue(),
         theme: currentTheme,
-        transparentBg: currentTransparentBg,
+        bgMode: currentBgMode,
+        transparentBg: currentBgMode === "transparent",
       };
     },
     focusEditor,

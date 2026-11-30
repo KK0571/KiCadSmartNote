@@ -122,6 +122,7 @@ class TestCardRenderer:
         )
 
         assert eval_res.ok
+        assert renderer._run_js("document.getElementById('sn-card-footer').textContent") == ""
         assert card.dpi == 384
         assert card.width_px == card.css_width * 4
         assert card.height_px == card.css_height * 4
@@ -160,14 +161,36 @@ class TestCardRenderer:
         renderer: CardRenderer,
         sample_components: dict[str, ComponentInfo],
     ) -> None:
-        # 1. Transparent background mode (alpha == 0 in card interior background)
-        card_trans, _, _ = renderer.render_smartnote(
+        # 1. Default translucent light card background (0 < alpha < 255 inside card interior)
+        card_translucent, meta_translucent, _ = renderer.render_smartnote(
+            "### 半透明浅底卡片\n- R11 = {{ R11 }}",
+            sample_components,
+            theme="light",
+            dpr=4.0,
+        )
+        assert meta_translucent.bg_mode == "translucent"
+        img_tl = QImage.fromData(card_translucent.png_bytes, "PNG").convertToFormat(
+            QImage.Format.Format_RGBA8888
+        )
+        semi_pixels = 0
+        tl_sampled = 0
+        for y in range(0, img_tl.height(), 16):
+            for x in range(0, img_tl.width(), 16):
+                tl_sampled += 1
+                a = img_tl.pixelColor(x, y).alpha()
+                if 140 <= a <= 235:
+                    semi_pixels += 1
+        assert semi_pixels / max(1, tl_sampled) > 0.35
+
+        # 2. Transparent background mode (alpha == 0 in card interior background)
+        card_trans, meta_trans, _ = renderer.render_smartnote(
             "### 透明背景卡片\n- R11 = {{ R11 }}",
             sample_components,
             theme="light",
             transparent_bg=True,
             dpr=4.0,
         )
+        assert meta_trans.bg_mode == "transparent"
         img_t = QImage.fromData(card_trans.png_bytes, "PNG").convertToFormat(
             QImage.Format.Format_RGBA8888
         )
