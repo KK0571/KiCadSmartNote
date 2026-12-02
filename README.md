@@ -1,87 +1,217 @@
-# KiCad SmartNote 插件安装与使用说明（Windows 独立完整版）
+# KiCad SmartNote
 
-**KiCad SmartNote** 是一款面向 **KiCad 9 / 10** 的参数化工程计算与富文本图注插件：支持在原理图中直接编写 Markdown、GFM 工程表格、LaTeX 数学公式（KaTeX 离线渲染）以及带物理量纲的实时元件参数计算（如 `{{ 1 / (2 * pi * R1 * C1) | unit('kHz', 2) }}`），并将源码无损内嵌在透明 384 DPI PNG 图片的 `tEXt` 元数据块中，**零外部附属文件**，100% 兼容 KiCad 原生保存、Git 版本管理与 ERC 检查。
+**English** | [简体中文](README-CN.md)
 
-> 本安装包为 **Windows 64 位独立完整版（已内置 Python 运行时、PySide6 + QtWebEngine、Pint 量纲计算内核、CodeMirror 6、KaTeX 与 Marked 离线前端资源）**，目标电脑**无需安装 Python、uv 或联网**即可直接安装使用。
-
----
-
-## 一、运行环境要求
-
-- **操作系统**：Windows 10 / Windows 11（64 位）
-- **KiCad 版本**：KiCad 9.0 及以上（已实测兼容 KiCad 9.0.7 中/英文界面）
-- **网络要求**：全程 100% 离线运行，无需外网 CDN
+A parametric engineering calculation and rich-text annotation plugin system for **KiCad 9 / 10**.  
+Write **Markdown, GFM engineering tables, LaTeX math (offline KaTeX), and live dimensional component calculations** directly inside your schematics. Both the rendered **4x (384 DPI) PNG** and its editable source metadata are stored losslessly inside the PNG `tEXt` chunk—**zero mandatory sidecar files, 100% offline, and natively compatible with KiCad save/undo, Git version control, and ERC**.
 
 ---
 
-## 二、一键安装步骤（KiCad 扩展内容管理器）
+## Screenshots
 
-1. 将安装包 `kicad-smartnote-0.1.0-win64-pcm.zip` 复制到目标电脑任意目录（**不需要手动解压**）。
-2. 打开 **KiCad 9 主界面**，点击 **扩展内容管理器（Plugin and Content Manager）**。
-3. 点击窗口左下角的 **`从文件安装...`（Install from File...）** 按钮。
-4. 在弹出的文件选择框中选中 `kicad-smartnote-0.1.0-win64-pcm.zip`，等待数秒自动解压完成。
-5. 切换到 **「已安装」** 页签，看到蓝底 **`SN`** 图标的 **KiCad SmartNote** 即表示安装成功。
+### Docked Schematic Menu Bar & Live Parametric Card
+![SmartNote docked menu bar and rendered card in KiCad Schematic Editor](Screenshots/SmartNote%20card%20.png)
+
+### Floating Split-Pane Editor (Markdown + KaTeX + Live Preview)
+![SmartNote floating editor window with live preview](Screenshots/ScreenShot2-editor%20window.png)
 
 ---
 
-## 三、启动与使用指南
+## Key Features
 
-### 1. 唤起插件（两种方式任选）
+- **Dimensional Engineering Calculation Engine (Pint + Safe AST Evaluator)**
+  - Reference schematic component designators and properties directly: `{{ R1 }}`, `{{ R1.pkg }}`, `{{ R1.mpn }}`, `{{ R1.<CustomField> }}`.
+  - Automatically parses electronics shorthand values: `10k`, `4R7`, `0R`, `100n`, `4.7u`, `2.2p`, `10uH`, `3V3`, `1A5`, `16MHz`, etc.
+  - Built-in engineering functions and formatting filters: `par()`, `db20()`, `db10()`, `sqrt()`, `log10()`, `ln()`, plus `| unit(...)`, `| pct(...)`, `| tol(...)`, `| round(...)`, and `| eng(...)`.
+  - Displays a prominent red error badge (`ERR: <Ref> NOT FOUND`) whenever a referenced component is deleted or missing.
+- **Floating Rich-Text Editor & Live Preview**
+  - Powered by bundled offline **CodeMirror 6 + Marked + KaTeX**; type `{{` or `@` to autocomplete component references, and `R1.` to autocomplete properties.
+  - Frameless movable & 8-way resizable window with an integrated menu bar; **blur auto-commit is disabled by default** so you can switch to datasheets freely and commit explicitly via **Finish Render**, `Ctrl+Enter`, or `Esc`.
+  - Three card background modes: **Translucent light (default `translucent`)**, **Fully transparent (`transparent`)**, and **Solid white (`solid`)**.
+  - **Bilingual UI (English / Simplified Chinese)**: Automatically follows your OS UI language by default, with live switching anytime via the **🌐 Language / 语言** menu (no restart required).
+- **Deep KiCad Schematic Integration**
+  - **Draggable Docked Menu Bar**: Automatically docks to the top-right corner of the KiCad 9/10 Schematic Editor (remembers custom offsets) and auto-binds the active `.kicad_sch` sheet and hierarchical sub-sheets.
+  - **Select-and-Act Workflows**: `Ctrl+Alt+N` (new card), `Ctrl+Alt+E` (edit selected card), `Ctrl+Alt+U` (update selected card), `Ctrl+Alt+R` (recalculate all cards on sheet), and `Ctrl+V` (paste latest card) — all hotkeys are customizable via **⌨️ Hotkey Settings...**.
+  - **Auto-Recalculate on Save**: Background `watchdog` monitors `.kicad_sch` writes and automatically recalculates affected cards after pressing `Ctrl+S` in KiCad.
+  - **Single-Instance IPC Wake-up**: Re-clicking the KiCad `SN` toolbar icon wakes the existing companion instance instead of spawning duplicates.
+- **Bidirectional Markdown Sync (`smartnotes/`) & Project Notes Export**
+  - Automatically mirrors card sources to `<project_dir>/smartnotes/<card_name>.md` with lightweight YAML frontmatter for clean Git diffs and external editing (VS Code, Obsidian, etc.).
+  - Saving an edited `.md` file automatically re-evaluates formulas, re-renders the 4x PNG, and writes it back losslessly into the `.kicad_sch` file.
+  - **One-Click Project Summary Export**: Aggregates all SmartNote cards across multi-sheet KiCad schematics into a single `<project_root>/<project_name>_DesignNotes.md` with Table of Contents and live evaluated values.
+- **Built-in Help, Formula Templates & Syntax Reference**
+  - Non-modal always-on-top **Help & Templates** window with 7 ready-to-use hardware engineering templates (RC Filter, DC-DC Vout/UVLO, Voltage Divider, Op-Amp Gain, Parallel Shunt Power, LED Resistor, BOM Summary) plus interactive Markdown, LaTeX, and SmartNote expression / KiCad S-expression syntax examples—insert into the editor or create a new card in one click.
 
-- **方式 A（在 KiCad 9 内唤起）**：
-  打开任意工程的 **PCB 编辑器**，点击顶部工具栏中的蓝底 **`SN`** 图标（或菜单 **工具 → 外部插件 → KiCad SmartNote**）。
-  > 说明：KiCad 9 原生插件菜单目前仅开放到 PCB 编辑器；点击一次后 SmartNote 会在系统托盘常驻（内置单实例防重复启动），切回 **原理图编辑器** 即可全程使用。
-- **方式 B（开机常驻 / 直接启动，无需打开 PCB 编辑器）**：
-  可在 KiCad 扩展包目录 `...\KiCad\9.0\3rdparty\plugins\com_kicad_smartnote\bin\` 中找到 **`KiCadSmartNote.exe`**，右键创建桌面快捷方式（或放入 Windows 启动文件夹 `shell:startup`），以后只要打开 KiCad 9 原理图编辑器，右上角菜单条会自动出现。
+---
 
-### 2. 原理图吸附菜单条与快捷键
+## Quick Start
 
-切回 KiCad 9 **原理图编辑器** 后，窗口右上角会自动出现可拖动的伴侣菜单条：
+### Option 1: Standalone Windows Installer (Recommended for End Users)
 
-```text
-⋮⋮ [ SmartNote ▾ ]  + 添加  ✎ 编辑  ↻ 更新  📋 粘贴
+No Python, `uv`, or internet connection required. Download or build `kicad-smartnote-<version>-win64-pcm.zip`, open **KiCad 9 → Plugin and Content Manager → Install from File...**, and select the zip archive.
+
+See [INSTALL.md](INSTALL.md) for step-by-step installation and usage instructions (Chinese).
+
+### Option 2: Run from Source (Developers)
+
+#### 1. Requirements
+- **OS**: Windows 10 / 11 (64-bit)
+- **KiCad**: KiCad 9.0 or later (Chinese & English UI supported)
+- **Python**: Python 3.11+ (managed with [uv](https://docs.astral.sh/uv/))
+
+#### 2. Sync Dependencies
+
+```powershell
+# Install core dependencies, PySide6 UI, pytest, and PyInstaller build tools
+uv sync --all-extras --all-groups
 ```
 
-- **调整位置**：按住最左侧的 **`⋮⋮`** 拖动手柄，可将菜单条拖到原理图窗口内任意顺手的位置（自动记忆位置，随 KiCad 窗口移动/缩放）。
-- **自动绑定图纸**：点击任意命令或切换层级子页时，SmartNote 自动识别并绑定当前激活的 `.kicad_sch` 图纸，无需手动选择文件。
+#### 3. Launch Companion App
 
-| 操作 | 菜单/按钮 | 快捷键 | 行为说明 |
+```powershell
+# Full mode (docked schematic menu bar + system tray + global hotkeys + file watcher)
+uv run python src/main.py
+
+# Pre-bind a specific schematic on startup
+uv run python src/main.py --sch path/to/project.kicad_sch
+
+# System tray + hotkeys only (without the docked menu bar)
+uv run python src/main.py --no-dock
+```
+
+#### 4. CLI Modes
+
+```powershell
+# One-shot recalculate SmartNote cards in a schematic and exit
+uv run python src/main.py --recalc path/to/project.kicad_sch
+
+# Force re-render all cards even when component values are unchanged
+uv run python src/main.py --recalc path/to/project.kicad_sch --force
+
+# Headless watch-only daemon (auto-recalculate on KiCad Ctrl+S)
+uv run python src/main.py --watch-only path/to/project.kicad_sch
+
+# One-shot aggregate all project SmartNotes into <project_root>/<project>_DesignNotes.md
+uv run python src/main.py --export-notes path/to/project.kicad_sch
+```
+
+---
+
+## Schematic Controls & Hotkeys
+
+When KiCad 9/10 Schematic Editor is active, a draggable docked menu bar appears in the top-right corner:
+
+```text
+⋮⋮ [ SmartNote ▾ ]  + Add  ✎ Edit  ↻ Update  📋 Paste
+```
+
+| Action | Menu / Button | Hotkey | Description |
 | --- | --- | --- | --- |
-| **添加新卡片** | `+ 添加` / `SmartNote ▾ → 添加 SmartNote` | **`Alt+N`** | 打开悬浮编辑器（左侧 CodeMirror 6，右侧实时预览）；点击「完成渲染」或点击画布空白处失焦，自动渲染 4x 高清透明卡片并贴入画布，左键单击放置 |
-| **编辑选中卡片** | `✎ 编辑` / `SmartNote ▾ → 编辑选中 SmartNote` | **`Alt+E`** | 在 KiCad 中**单击选中**一张 SmartNote 卡片后按 `Alt+E`：自动读取该卡片内嵌源码重新编辑，完成后自动替换旧卡片 |
-| **仅更新选中卡片** | `↻ 更新` / `SmartNote ▾ → 更新选中 SmartNote` | **`Alt+U`** | 改完电阻/电容参数后，**单击选中**卡片按 `Alt+U`：自动触发保存并仅重算刷新当前选中的这张卡片 |
-| **粘贴最新卡片** | `📋 粘贴` / `SmartNote ▾ → 粘贴最新卡片` | **`Ctrl+V`** | 将最近一次渲染完成的卡片再次粘贴到当前画布 |
-| **批量更新整页** | `SmartNote ▾ → 更新图纸全部 SmartNote` | **`Alt+R`** | 批量重算更新当前原理图内所有 SmartNote 卡片 |
-| **自动监听保存** | 托盘 / 下拉菜单勾选「自动监听保存」 | `Ctrl+S` | 默认开启；在 KiCad 修改元件参数并 `Ctrl+S` 后，后台自动重算刷新关联卡片 |
+| **Add Card** | `+ Add` | `Ctrl+Alt+N` | Open the floating editor; render a 4x PNG card and paste it onto the canvas |
+| **Edit Selected Card** | `✎ Edit` | `Ctrl+Alt+E` | Select a card in KiCad and press `Ctrl+Alt+E` to edit its embedded source and replace it live |
+| **Update Selected Card** | `↻ Update` | `Ctrl+Alt+U` | After changing component values, select a card and press `Ctrl+Alt+U` to save and refresh only that card |
+| **Update All Cards** | `SmartNote ▾ → Update All` | `Ctrl+Alt+R` | Batch recalculate and re-render all SmartNote cards in the active schematic |
+| **Paste Latest Card** | `📋 Paste` | `Ctrl+V` | Paste the most recently rendered card onto the canvas again |
+| **Auto-Watch on Save** | Tray / Menu toggle | `Ctrl+S` | Enabled by default; recalculates affected cards automatically after saving in KiCad |
+| **Open Markdown Folder** | `SmartNote ▾ → Open smartnotes/` | — | Open `<project_dir>/smartnotes/` in Windows Explorer |
+| **Export Project Notes** | `SmartNote ▾ → Export Project Notes (.md)` | — | Aggregate all SmartNotes across project sheets into `<project_root>/<project>_DesignNotes.md` |
+| **Hotkey Settings** | `SmartNote ▾ → ⌨️ Hotkey Settings...` | — | Customize or disable any global hotkey (takes effect immediately) |
+| **Help & Templates** | `❓ Help` / `SmartNote ▾ → Help & Templates` | — | Open formula template picker and Markdown / LaTeX / expression syntax reference |
 
 ---
 
-## 四、公式与元件引用语法速查
+## Formula & Template Syntax Reference
 
-在编辑器中输入 **`{{`** 或 **`@`** 自动弹出当前原理图元件位号补全，输入 **`R1.`** 自动补全属性字段：
-
-| 语法示例 | 说明 | 输出示例 |
+| Expression Example | Description | Output Example |
 | --- | --- | --- |
-| `{{ R1 }}` / `{{ R1.val }}` | 读取 `R1` 阻值并自动识别工程简写（`10k`、`4R7`、`100n`、`4.7u`、`2.2p`、`3V3`） | `10.00 kΩ` |
-| `{{ R1.pkg }}` | 提取封装简称 | `0603` |
-| `{{ R1.mpn }}` / `{{ R1.Tolerance }}` | 读取自定义属性字段（大小写不敏感） | `RC0603FR-0710KL` |
-| `{{ 1 / (2 * pi * R1 * C1) | unit('kHz', 2) }}` | RC 截止频率并按目标单位与小数位格式化 | `15.92 kHz` |
-| `{{ R1 / (R1 + R2) | pct(2) }}` | 百分比格式化 | `33.33%` |
-| `{{ 3.3V * R1 / (R1 + R2) | tol(0.01, 'V', 3) }}` | 带公差标注的输出电压 | `1.100 V (±1.0%)` |
-| `{{ par(R1, R2) | unit('kΩ', 2) }}` | 电阻并联 $R_1 \parallel R_2$（支持多参数与 `0R`） | `6.67 kΩ` |
-| `{{ db20(R2 / R1) | unit('dB', 2) }}` | 电压增益转分贝 $20\log_{10}(A_v)$ | `6.02 dB` |
+| `{{ R1 }}` / `{{ R1.val }}` | Read `R1` value with inferred SI unit | `10.00 kΩ` |
+| `{{ R1.pkg }}` | Extract short package name from footprint | `0603` |
+| `{{ R1.mpn }}` / `{{ R1.Tolerance }}` | Read custom component field (case-insensitive) | `RC0603FR-0710KL` |
+| `{{ 1 / (2 * pi * R1 * C1) \| unit('kHz', 2) }}` | RC cutoff frequency formatted to target unit & decimals | `15.92 kHz` |
+| `{{ R1 / (R1 + R2) \| pct(2) }}` | Percentage formatting | `33.33%` |
+| `{{ 3.3V * R1 / (R1 + R2) \| tol(0.01, 'V', 3) }}` | Output voltage with tolerance annotation | `1.100 V (±1.0%)` |
+| `{{ par(R1, R2) \| unit('kΩ', 2) }}` | Parallel resistance calculation (supports `0R`) | `6.67 kΩ` |
+| `{{ db20(R2 / R1) \| unit('dB', 2) }}` | Voltage gain in decibels $20\log_{10}(A_v)$ | `6.02 dB` |
+| `{{ 12345 \| eng(2) }}` / `{{ 3.14159 \| round(2) }}` | Engineering notation / fixed decimals | `12.35 k` / `3.14` |
 
-支持标准 Markdown（标题、列表、加粗、行内代码、引用块、GFM 对齐表格）与 LaTeX 行内公式 `$...$` / 块级公式 `$$...$$`。若引用的位号被删除，卡片右上角自动显示醒目红色角标 `ERR: R11 NOT FOUND`。
+Standard Markdown (headings, lists, blockquotes, code blocks, aligned GFM tables) and LaTeX inline (`$...$`) / display (`$$...$$`) math are fully supported.
 
 ---
 
-## 五、常见问题与卸载
+## Development, Testing & Packaging
 
-1. **点击「完成渲染」后卡片没有立刻跟手出现怎么办？**
-   - 直接点击菜单条右侧的 **`📋 粘贴`** 按钮，或在 KiCad 画布内手动按一次 **`Ctrl+V`** 即可立即贴出卡片。
-2. **如何查看运行日志排查问题？**
-   - 独立版运行日志自动写入用户目录：`%USERPROFILE%\.kicad_smartnote.log`。
-3. **如何在多台电脑之间共享含 SmartNote 的原理图？**
-   - 卡片源码与依赖快照全部无损保存在 PNG 图像的 `tEXt` 数据块中并随 `.kicad_sch` 一起存储；即使对方电脑未安装 SmartNote，也能在 KiCad 9/10 中正常清晰浏览图纸且 ERC 0 警告。
-4. **如何卸载？**
-   - 先右键系统托盘 **`SN`** 图标点击「退出 SmartNote」，再打开 KiCad **扩展内容管理器 → 已安装 → 卸载 KiCad SmartNote** 即可彻底移除。
+### Run Tests
+
+```powershell
+uv run pytest
+```
+
+### Install Dev Plugin into KiCad
+
+Binds the local `.venv` into KiCad 9's `scripting/plugins` directory and generates `Start_KiCad_SmartNote.bat`:
+
+```powershell
+uv run python kicad_plugin/install_plugin.py --kicad-version 9.0
+```
+
+### Build KiCad PCM Packages
+
+```powershell
+# 1. Lightweight local dev PCM zip (uses local .venv)
+uv run python kicad_plugin/build_pcm_zip.py
+
+# 2. Self-contained Windows 64-bit PCM zip (PyInstaller bundle, zero target dependencies)
+uv run python kicad_plugin/build_standalone_pcm.py
+```
+
+Standalone build outputs in `dist/`:
+- `dist/KiCadSmartNote/KiCadSmartNote.exe`
+- `dist/kicad-smartnote-<version>-win64-pcm.zip`
+- `dist/安装说明.md`
+
+---
+
+## Project Structure
+
+```text
+KiCadSmartNote/
+├── src/
+│   ├── main.py                      # Entry point (docked bar, tray, hotkeys, CLI, IPC)
+│   ├── i18n.py                      # Bilingual (zh_CN / en_US) localization & system auto-detect
+│   ├── engine/
+│   │   ├── unit_lexer.py            # Electronics value lexer & SI unit normalizer
+│   │   └── evaluator.py             # Pint-powered safe AST evaluator & filter pipeline
+│   ├── kicad_bridge/
+│   │   ├── sexpr_parser.py          # Lossless .kicad_sch S-Expression & PNG tEXt codec
+│   │   ├── clipboard_bridge.py      # Win32 clipboard S-Expression bridge & live paste
+│   │   ├── coord_mapper.py          # KiCad window tracking & active schematic auto-binding
+│   │   ├── file_watcher.py          # watchdog save monitor & incremental recalculation
+│   │   └── markdown_sync.py         # Bidirectional <project>/smartnotes/*.md sync
+│   └── ui/
+│       ├── card_renderer.py         # Offline QtWebEngine 4x (384 DPI) PNG card renderer
+│       ├── floating_editor.py       # Movable & resizable frameless floating editor
+│       ├── docked_menubar.py        # Draggable KiCad schematic docked menu bar
+│       ├── help_dialog.py           # Formula template picker & Markdown/LaTeX/Expr syntax guide
+│       └── web_assets/              # Offline frontend bundles (CodeMirror 6, KaTeX, Marked)
+├── kicad_plugin/
+│   ├── metadata.json                # KiCad PCM v1 metadata
+│   ├── plugins/smartnote_action.py  # KiCad ActionPlugin launcher
+│   ├── install_plugin.py            # Dev plugin one-click installer
+│   ├── build_pcm_zip.py             # Lightweight local PCM zip builder
+│   └── build_standalone_pcm.py      # Standalone win64 PyInstaller + PCM zip builder
+├── tests/                           # Unit & integration tests with schematic fixtures
+├── INSTALL.md                       # End-user installation guide (Windows standalone)
+└── pyproject.toml                   # Project dependencies & pytest configuration
+```
+
+---
+
+## Logs & Troubleshooting
+
+- **Source mode log**: `smartnote_runtime.log` in the repository root
+- **Standalone build log**: `%USERPROFILE%\.kicad_smartnote.log`
+
+---
+
+## License
+
+MIT

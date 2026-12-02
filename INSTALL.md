@@ -16,10 +16,10 @@
 
 ## 二、一键安装步骤（KiCad 扩展内容管理器）
 
-1. 将安装包 `kicad-smartnote-0.1.0-win64-pcm.zip` 复制到目标电脑任意目录（**不需要手动解压**）。
+1. 将安装包 `kicad-smartnote-0.3.0-win64-pcm.zip` 复制到目标电脑任意目录（**不需要手动解压**）。
 2. 打开 **KiCad 9 主界面**，点击 **扩展内容管理器（Plugin and Content Manager）**。
 3. 点击窗口左下角的 **`从文件安装...`（Install from File...）** 按钮。
-4. 在弹出的文件选择框中选中 `kicad-smartnote-0.1.0-win64-pcm.zip`，等待数秒自动解压完成。
+4. 在弹出的文件选择框中选中 `kicad-smartnote-0.3.0-win64-pcm.zip`，等待数秒自动解压完成。
 5. 切换到 **「已安装」** 页签，看到蓝底 **`SN`** 图标的 **KiCad SmartNote** 即表示安装成功。
 
 ---
@@ -47,11 +47,11 @@
 
 | 操作 | 菜单/按钮 | 快捷键 | 行为说明 |
 | --- | --- | --- | --- |
-| **添加新卡片** | `+ 添加` / `SmartNote ▾ → 添加 SmartNote` | **`Alt+N`** | 打开悬浮编辑器（左侧 CodeMirror 6，右侧实时预览）；点击「完成渲染」或按 `Ctrl+Enter` / `Esc`，自动渲染 4x 高清透明卡片并贴入画布，左键单击放置 |
-| **编辑选中卡片** | `✎ 编辑` / `SmartNote ▾ → 编辑选中 SmartNote` | **`Alt+E`** | 在 KiCad 中**单击选中**一张 SmartNote 卡片后按 `Alt+E`：自动读取该卡片内嵌源码重新编辑，完成后自动替换旧卡片 |
-| **仅更新选中卡片** | `↻ 更新` / `SmartNote ▾ → 更新选中 SmartNote` | **`Alt+U`** | 改完电阻/电容参数后，**单击选中**卡片按 `Alt+U`：自动触发保存并仅重算刷新当前选中的这张卡片 |
+| **添加新卡片** | `+ 添加` / `SmartNote ▾ → 添加 SmartNote` | **`Ctrl+Alt+N`** | 打开悬浮编辑器（左侧 CodeMirror 6，右侧实时预览）；点击「完成渲染」或按 `Ctrl+Enter` / `Esc`，自动渲染 4x 高清卡片并贴入画布，左键单击放置 |
+| **编辑选中卡片** | `✎ 编辑` / `SmartNote ▾ → 编辑选中 SmartNote` | **`Ctrl+Alt+E`** | 在 KiCad 中**单击选中**一张 SmartNote 卡片后按 `Ctrl+Alt+E`：自动读取该卡片内嵌源码重新编辑，完成后自动替换旧卡片 |
+| **仅更新选中卡片** | `↻ 更新` / `SmartNote ▾ → 更新选中 SmartNote` | **`Ctrl+Alt+U`** | 改完电阻/电容参数后，**单击选中**卡片按 `Ctrl+Alt+U`：自动触发保存并仅重算刷新当前选中的这张卡片 |
 | **粘贴最新卡片** | `📋 粘贴` / `SmartNote ▾ → 粘贴最新卡片` | **`Ctrl+V`** | 将最近一次渲染完成的卡片再次粘贴到当前画布 |
-| **批量更新整页** | `SmartNote ▾ → 更新图纸全部 SmartNote` | **`Alt+R`** | 批量重算更新当前原理图内所有 SmartNote 卡片 |
+| **批量更新整页** | `SmartNote ▾ → 更新图纸全部 SmartNote` | **`Ctrl+Alt+R`** | 批量重算更新当前原理图内所有 SmartNote 卡片（所有快捷键均可在「⌨️ 快捷键设置...」中自定义修改） |
 | **自动监听保存** | 托盘 / 下拉菜单勾选「自动监听保存」 | `Ctrl+S` | 默认开启；在 KiCad 修改元件参数并 `Ctrl+S` 后，后台自动重算刷新关联卡片 |
 
 ---

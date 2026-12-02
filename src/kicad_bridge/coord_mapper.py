@@ -282,7 +282,7 @@ def resolve_schematic_from_kicad_title(
     if not sheet_stem and not project_stem:
         return None
 
-    # 2. Look up recent KiCad 9/10 project/schematic paths in kicad_common.json
+    # 2. Look up recent KiCad 9/10 schematic & project paths across eeschema.json, kicad.json, kicad_common.json
     if kicad_config_dirs is None:
         appdata = os.environ.get("APPDATA", "")
         dirs: list[Path] = []
@@ -294,24 +294,29 @@ def resolve_schematic_from_kicad_title(
 
     candidate_paths: list[Path] = []
     for cfg_dir in dirs:
-        common_json = cfg_dir / "kicad_common.json"
-        if not common_json.is_file():
-            continue
-        try:
-            data = json.loads(common_json.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        for section_key in ("session", "history"):
-            section = data.get(section_key)
-            if not isinstance(section, dict):
+        for cfg_name in ("eeschema.json", "kicad.json", "kicad_common.json"):
+            cfg_json = cfg_dir / cfg_name
+            if not cfg_json.is_file():
                 continue
-            for val in section.values():
-                if isinstance(val, list):
-                    for entry in val:
-                        if isinstance(entry, str):
-                            candidate_paths.append(Path(entry))
-                        elif isinstance(entry, dict) and isinstance(entry.get("path"), str):
-                            candidate_paths.append(Path(entry["path"]))
+            try:
+                data = json.loads(cfg_json.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            for section_key in ("system", "session", "history"):
+                section = data.get(section_key)
+                if not isinstance(section, dict):
+                    continue
+                for key, val in section.items():
+                    if isinstance(val, list):
+                        for entry in val:
+                            if isinstance(entry, str) and entry.strip():
+                                candidate_paths.append(Path(entry))
+                            elif isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                                candidate_paths.append(Path(entry["path"]))
+                    elif key in ("working_dir", "mru_path") and isinstance(val, str) and val.strip():
+                        candidate_paths.append(Path(val))
 
     sheet_lower = sheet_stem.lower()
     project_lower = project_stem.lower()
@@ -319,6 +324,10 @@ def resolve_schematic_from_kicad_title(
     # Pass 1: Exact sheet match inside matching project directory (handles hierarchical sub-sheets!)
     seen_dirs: list[Path] = []
     for cand in candidate_paths:
+        if cand.is_dir():
+            if cand not in seen_dirs:
+                seen_dirs.append(cand)
+            continue
         parent = cand.parent
         if parent not in seen_dirs and parent.is_dir():
             seen_dirs.append(parent)

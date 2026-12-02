@@ -79,6 +79,7 @@ from kicad_bridge.clipboard_bridge import WindowsClipboardBridge  # noqa: E402
 from kicad_bridge.coord_mapper import (  # noqa: E402
     ViewportTransform,
     bring_kicad_schematic_to_front,
+    find_kicad_schematic_windows,
     find_nearest_note_mm,
     find_note_at_mm,
     get_foreground_kicad_window,
@@ -92,6 +93,7 @@ from kicad_bridge.file_watcher import (  # noqa: E402
 )
 from kicad_bridge.markdown_sync import (  # noqa: E402
     MarkdownSyncResult,
+    export_project_notes_markdown,
     export_schematic_notes_to_markdown,
     find_existing_note_markdown,
     infer_note_name,
@@ -99,10 +101,36 @@ from kicad_bridge.markdown_sync import (  # noqa: E402
     smartnotes_dir_for,
     write_note_markdown,
 )
+from hotkeys import (  # noqa: E402
+    format_hotkey_suffix,
+    get_hotkey,
+    get_hotkeys,
+    init_hotkeys,
+    parse_hotkey_string,
+    set_hotkeys,
+)
+from i18n import (  # noqa: E402
+    get_default_new_card_template,
+    get_language,
+    get_language_pref,
+    init_language,
+    set_language,
+    tr,
+)
 from kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, SchematicDocument, normalize_bg_mode  # noqa: E402
 from ui.card_renderer import CardRenderer  # noqa: E402
-from ui.docked_menubar import DockedKiCadMenuBar, build_bg_mode_submenu  # noqa: E402
+from ui.docked_menubar import (  # noqa: E402
+    DockedKiCadMenuBar,
+    build_bg_mode_submenu,
+    build_help_submenu,
+    build_language_submenu,
+    retranslate_bg_mode_submenu,
+    retranslate_help_submenu,
+    retranslate_language_submenu,
+)
 from ui.floating_editor import EditorCommitPayload, FloatingEditorWindow  # noqa: E402
+from ui.help_dialog import SmartNoteHelpDialog  # noqa: E402
+from ui.hotkey_dialog import HotkeySettingsDialog  # noqa: E402
 
 # Win32 constants for global hotkeys and low-level mouse double-click hook
 WM_HOTKEY = 0x0312
@@ -313,6 +341,9 @@ class SmartNoteCompanion(QObject):
         self._pending_md_overrides: dict[str, MarkdownSyncResult] = {}
         self._default_bg_mode: str = DEFAULT_BG_MODE
         self._tray_bg_actions: dict[str, QAction] = {}
+        self._tray_lang_actions: dict[str, QAction] = {}
+        init_language()
+        init_hotkeys()
 
         self._renderer = CardRenderer(dpr=4.0)
         self._renderer.render(
@@ -321,6 +352,8 @@ class SmartNoteCompanion(QObject):
         )
 
         self._editor: FloatingEditorWindow | None = None
+        self._help_dialog: SmartNoteHelpDialog | None = None
+        self._hotkey_dialog: HotkeySettingsDialog | None = None
         self._watcher: SchematicWatcher | None = None
         self._tray: QSystemTrayIcon | None = None
         self._dock_bar: DockedKiCadMenuBar | None = None
@@ -403,7 +436,9 @@ class SmartNoteCompanion(QObject):
             return
         if self._dock_bar is not None:
             self._dock_bar.set_dock_enabled(True)
-        bring_kicad_schematic_to_front()
+        win = bring_kicad_schematic_to_front()
+        if win is not None and self._schematic_path is None:
+            self._try_auto_bind_active_kicad(win.title, silent=True)
 
     def wake_up(self, schematic_path: Path | None = None) -> None:
         """Called when the user clicks the KiCad SN icon while SmartNote is already running."""
@@ -420,9 +455,19 @@ class SmartNoteCompanion(QObject):
         win = bring_kicad_schematic_to_front()
         if win is not None and self._dock_bar is not None:
             QTimer.singleShot(100, self._dock_bar._sync_to_kicad_window)
+        hk_parts = [
+            p
+            for p in (
+                get_hotkey("new_note"),
+                get_hotkey("edit_note"),
+                get_hotkey("update_selected"),
+            )
+            if p
+        ]
+        summary = " / ".join(hk_parts) if hk_parts else "SmartNote"
         self._notify(
-            "SmartNote 已唤起",
-            "悬浮菜单条已显示在 KiCad 原理图编辑器中（Alt+N 新增 / Alt+E 编辑 / Alt+U 更新）。",
+            tr("notify.wake_title"),
+            tr("notify.wake_msg", summary=summary),
         )
 
     def _ensure_editor(self) -> FloatingEditorWindow:
@@ -439,18 +484,170 @@ class SmartNoteCompanion(QObject):
             bar.updateAllRequested.connect(lambda: self.recalc_now(force=True))
             bar.pasteLatestRequested.connect(self.paste_latest_note)
             bar.openNotesDirRequested.connect(self.open_smartnotes_dir)
+            bar.exportNotesRequested.connect(self.export_project_notes)
+            bar.openTemplatesRequested.connect(self.open_help_templates)
+            bar.openSyntaxHelpRequested.connect(self.open_help_syntax)
+            bar.hotkeySettingsRequested.connect(self.open_hotkey_settings)
             bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
             bar.watchToggled.connect(self._on_watch_toggled)
             bar.bgModeChanged.connect(self._on_bg_mode_changed)
+            bar.languageChanged.connect(self._on_language_changed)
             bar.quitRequested.connect(self.shutdown)
             if self._schematic_path is not None:
                 bar.set_schematic_label(self._schematic_path.name)
             if self._tray is not None:
                 bar.set_watch_checked(self._act_watch.isChecked())
             bar.set_bg_mode_checked(self._default_bg_mode)
+            bar.set_language_checked(get_language_pref())
 
             self._editor = editor
         return self._editor
+
+    def _on_language_changed(self, pref: str) -> None:
+        set_language(pref, persist=True)
+        resolved_pref = get_language_pref()
+        for lang_pref, act in self._tray_lang_actions.items():
+            act.blockSignals(True)
+            act.setChecked(lang_pref == resolved_pref)
+            act.blockSignals(False)
+        if self._tray is not None:
+            self._retranslate_tray()
+        if self._dock_bar is not None:
+            self._dock_bar.retranslate_ui()
+        if self._editor is not None:
+            self._editor.apply_locale()
+        if self._help_dialog is not None:
+            self._help_dialog.retranslate_ui()
+        if self._hotkey_dialog is not None:
+            self._hotkey_dialog.retranslate_ui()
+
+    def _ensure_hotkey_dialog(self) -> HotkeySettingsDialog:
+        if self._hotkey_dialog is None:
+            dlg = HotkeySettingsDialog()
+            dlg.hotkeysSaved.connect(self._on_hotkeys_saved)
+            self._hotkey_dialog = dlg
+        return self._hotkey_dialog
+
+    def open_hotkey_settings(self) -> None:
+        self._ensure_hotkey_dialog().open_dialog()
+
+    def _on_hotkeys_saved(self, bindings: dict[str, str]) -> None:
+        set_hotkeys(bindings, persist=True)
+        failed = self._register_configured_hotkeys()
+        if self._tray is not None:
+            self._retranslate_tray()
+        if self._dock_bar is not None:
+            self._dock_bar.retranslate_ui()
+        if self._editor is not None:
+            self._editor.menu_bar.retranslate_ui()
+        if failed:
+            self._notify(
+                tr("notify.hotkeys_conflict_title"),
+                tr("notify.hotkeys_conflict_msg", failed=", ".join(failed)),
+            )
+        else:
+            self._notify(tr("notify.hotkeys_saved_title"), tr("notify.hotkeys_saved_msg"))
+
+    def _ensure_help_dialog(self) -> SmartNoteHelpDialog:
+        if self._help_dialog is None:
+            dlg = SmartNoteHelpDialog()
+            dlg.insertTextRequested.connect(self._on_help_insert_text)
+            dlg.newCardRequested.connect(self._on_help_new_card)
+            self._help_dialog = dlg
+        return self._help_dialog
+
+    def open_help_templates(self) -> None:
+        self._ensure_help_dialog().open_tab(0)
+
+    def open_help_syntax(self) -> None:
+        self._ensure_help_dialog().open_tab(1)
+
+    def _on_help_insert_text(self, text: str) -> None:
+        if self._editor is not None and self._editor.is_editing:
+            self._editor.insert_text(text)
+            self._editor.raise_()
+            self._editor.activateWindow()
+        else:
+            self._on_help_new_card("", text)
+
+    def _on_help_new_card(self, name: str, source: str) -> None:
+        if not self._ensure_schematic_bound():
+            return
+        assert self._schematic_path is not None
+        hwnd = self._active_kicad_hwnd()
+        if hwnd:
+            self._clipboard_bridge.trigger_kicad_save(hwnd, wait_sec=0.15)
+        doc = SchematicDocument.load(self._schematic_path)
+        comps = doc.get_components(recursive=True)
+        cursor = QCursor.pos()
+        x_mm, y_mm = 150.0, 120.0
+        win = is_point_in_kicad_canvas(cursor.x(), cursor.y())
+        if win is not None:
+            x_mm, y_mm = ViewportTransform.fit_sheet(win).screen_to_mm(cursor.x(), cursor.y())
+
+        self._edit_target_hwnd = hwnd
+        self._edit_replace_selected = False
+        self._edit_is_new_paste = bool(hwnd)
+        self._ensure_editor().open_note(
+            note_id=str(uuid_lib.uuid4()),
+            name=name,
+            source=source,
+            components=comps,
+            x_mm=x_mm,
+            y_mm=y_mm,
+            theme="light",
+            bg_mode=self._default_bg_mode,
+            screen_pos=(cursor.x(), cursor.y()),
+        )
+
+    def export_project_notes(self) -> None:
+        """Aggregate all SmartNote cards across the KiCad project into one root `.md` file."""
+        if not self._ensure_schematic_bound():
+            return
+        assert self._schematic_path is not None
+        hwnd = self._active_kicad_hwnd()
+        if hwnd:
+            self._clipboard_bridge.trigger_kicad_save(
+                hwnd, wait_sec=0.25, schematic_path=self._schematic_path
+            )
+        try:
+            res = export_project_notes_markdown(
+                self._schematic_path,
+                lang=get_language(),
+            )
+            LOG.info(
+                "Exported project notes: %d note(s) from %d schematic(s) -> %s",
+                res.note_count,
+                res.schematic_count,
+                res.output_path,
+            )
+            if res.note_count > 0:
+                self._notify(
+                    tr("notify.export_ok_title"),
+                    tr(
+                        "notify.export_ok_msg",
+                        sheets=res.schematic_count,
+                        notes=res.note_count,
+                        filename=res.output_path.name,
+                    ),
+                )
+            else:
+                self._notify(
+                    tr("notify.export_empty_title"),
+                    tr(
+                        "notify.export_empty_msg",
+                        sheets=res.schematic_count,
+                        filename=res.output_path.name,
+                    ),
+                )
+            if sys.platform == "win32":
+                try:
+                    os.startfile(str(res.output_path))  # type: ignore[attr-defined]
+                except OSError:
+                    os.startfile(str(res.project_root))  # type: ignore[attr-defined]
+        except Exception as exc:
+            LOG.error("Failed to export project notes:\n%s", traceback.format_exc())
+            self._notify(tr("notify.export_fail_title"), str(exc))
 
     def _on_bg_mode_changed(self, bg_mode: str) -> None:
         resolved = normalize_bg_mode(bg_mode)
@@ -484,6 +681,12 @@ class SmartNoteCompanion(QObject):
                 resolved_title = win.title
             elif self._dock_bar is not None and self._dock_bar.last_kicad_title:
                 resolved_title = self._dock_bar.last_kicad_title
+            else:
+                # When launched from a desktop script (.bat), Explorer/cmd is foreground —
+                # fall back to enumerating any visible KiCad Schematic Editor window.
+                open_wins = find_kicad_schematic_windows()
+                if open_wins:
+                    resolved_title = open_wins[0].title
         if not resolved_title:
             return False
 
@@ -512,9 +715,14 @@ class SmartNoteCompanion(QObject):
         bar.updateAllRequested.connect(lambda: self.recalc_now(force=True))
         bar.pasteLatestRequested.connect(self.paste_latest_note)
         bar.openNotesDirRequested.connect(self.open_smartnotes_dir)
+        bar.exportNotesRequested.connect(self.export_project_notes)
+        bar.openTemplatesRequested.connect(self.open_help_templates)
+        bar.openSyntaxHelpRequested.connect(self.open_help_syntax)
+        bar.hotkeySettingsRequested.connect(self.open_hotkey_settings)
         bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
         bar.watchToggled.connect(self._on_watch_toggled)
         bar.bgModeChanged.connect(self._on_bg_mode_changed)
+        bar.languageChanged.connect(self._on_language_changed)
         bar.quitRequested.connect(self.shutdown)
         bar.kicadTitleChanged.connect(
             lambda title: self._try_auto_bind_active_kicad(title, silent=True)
@@ -527,47 +735,51 @@ class SmartNoteCompanion(QObject):
         tray.setToolTip("KiCad SmartNote")
 
         menu = QMenu()
-        self._act_status = QAction("未绑定原理图（打开 KiCad 后自动识别）", menu)
+        self._act_status = QAction("", menu)
         self._act_status.setEnabled(False)
         menu.addAction(self._act_status)
         menu.addSeparator()
 
-        act_open = QAction("选择原理图 (.kicad_sch)...", menu)
-        act_open.triggered.connect(self.choose_schematic_dialog)
-        menu.addAction(act_open)
+        self._act_open = QAction("", menu)
+        self._act_open.triggered.connect(self.choose_schematic_dialog)
+        menu.addAction(self._act_open)
 
-        act_new = QAction("➕ 添加 SmartNote 卡片 (Alt+N)", menu)
-        act_new.triggered.connect(self.open_new_note)
-        menu.addAction(act_new)
+        self._act_new = QAction("", menu)
+        self._act_new.triggered.connect(self.open_new_note)
+        menu.addAction(self._act_new)
 
-        act_edit = QAction("✎ 编辑选中 SmartNote (Alt+E)", menu)
-        act_edit.triggered.connect(self.open_edit_note)
-        menu.addAction(act_edit)
+        self._act_edit = QAction("", menu)
+        self._act_edit.triggered.connect(self.open_edit_note)
+        menu.addAction(self._act_edit)
 
-        act_upd_sel = QAction("↻ 更新选中 SmartNote (Alt+U)", menu)
-        act_upd_sel.triggered.connect(self.update_selected_note)
-        menu.addAction(act_upd_sel)
+        self._act_upd_sel = QAction("", menu)
+        self._act_upd_sel.triggered.connect(self.update_selected_note)
+        menu.addAction(self._act_upd_sel)
 
-        act_recalc = QAction("⟳ 更新图纸全部卡片 (Alt+R)", menu)
-        act_recalc.triggered.connect(lambda: self.recalc_now(force=True))
-        menu.addAction(act_recalc)
+        self._act_recalc = QAction("", menu)
+        self._act_recalc.triggered.connect(lambda: self.recalc_now(force=True))
+        menu.addAction(self._act_recalc)
 
-        act_paste = QAction("📋 粘贴最新卡片到画布 (Ctrl+V)", menu)
-        act_paste.triggered.connect(self.paste_latest_note)
-        menu.addAction(act_paste)
+        self._act_paste = QAction("", menu)
+        self._act_paste.triggered.connect(self.paste_latest_note)
+        menu.addAction(self._act_paste)
 
-        act_notes_dir = QAction("📝 打开 Markdown 源码目录 (smartnotes)", menu)
-        act_notes_dir.triggered.connect(self.open_smartnotes_dir)
-        menu.addAction(act_notes_dir)
+        self._act_notes_dir = QAction("", menu)
+        self._act_notes_dir.triggered.connect(self.open_smartnotes_dir)
+        menu.addAction(self._act_notes_dir)
+
+        self._act_export_notes = QAction("", menu)
+        self._act_export_notes.triggered.connect(self.export_project_notes)
+        menu.addAction(self._act_export_notes)
 
         menu.addSeparator()
-        self._act_dock = QAction("显示 KiCad 顶部吸附菜单条", menu)
+        self._act_dock = QAction("", menu)
         self._act_dock.setCheckable(True)
         self._act_dock.setChecked(True)
         self._act_dock.toggled.connect(self._on_dock_toggled)
         menu.addAction(self._act_dock)
 
-        self._act_watch = QAction("自动监听 KiCad 保存 (watchdog)", menu)
+        self._act_watch = QAction("", menu)
         self._act_watch.setCheckable(True)
         self._act_watch.setChecked(True)
         self._act_watch.toggled.connect(self._on_watch_toggled)
@@ -576,24 +788,87 @@ class SmartNoteCompanion(QObject):
         self._tray_bg_actions = build_bg_mode_submenu(
             menu, self._on_bg_mode_changed, initial_mode=self._default_bg_mode
         )
+        self._tray_lang_actions = build_language_submenu(
+            menu, self._on_language_changed, initial_pref=get_language_pref()
+        )
+
+        self._act_hotkeys = QAction("", menu)
+        self._act_hotkeys.triggered.connect(self.open_hotkey_settings)
+        menu.addAction(self._act_hotkeys)
+
+        self._tray_help_submenu, self._tray_act_help_tpl, self._tray_act_help_syn = (
+            build_help_submenu(menu, self.open_help_templates, self.open_help_syntax)
+        )
 
         menu.addSeparator()
-        act_quit = QAction("退出 SmartNote", menu)
-        act_quit.triggered.connect(self.shutdown)
-        menu.addAction(act_quit)
+        self._act_quit = QAction("", menu)
+        self._act_quit.triggered.connect(self.shutdown)
+        menu.addAction(self._act_quit)
 
         tray.setContextMenu(menu)
-        tray.show()
         self._tray = tray
+        self._retranslate_tray()
+        tray.show()
+
+    def _retranslate_tray(self) -> None:
+        if self._tray is None:
+            return
+        if self._schematic_path is not None:
+            self._act_status.setText(tr("tray.watching", name=self._schematic_path.name))
+        else:
+            self._act_status.setText(tr("tray.unbound"))
+        self._act_open.setText(tr("tray.select_sch"))
+        self._act_new.setText(tr("tray.add_note", hk=format_hotkey_suffix("new_note")))
+        self._act_edit.setText(tr("tray.edit_selected", hk=format_hotkey_suffix("edit_note")))
+        self._act_upd_sel.setText(
+            tr("tray.update_selected", hk=format_hotkey_suffix("update_selected"))
+        )
+        self._act_recalc.setText(tr("tray.update_all", hk=format_hotkey_suffix("recalc_all")))
+        self._act_paste.setText(tr("tray.paste_latest"))
+        self._act_notes_dir.setText(tr("tray.open_notes_dir"))
+        self._act_export_notes.setText(tr("tray.export_notes"))
+        self._act_dock.setText(tr("tray.show_dock"))
+        self._act_watch.setText(tr("tray.auto_watch"))
+        self._act_hotkeys.setText(tr("tray.hotkey_settings"))
+        self._act_quit.setText(tr("tray.quit"))
+        retranslate_bg_mode_submenu(self._tray_bg_actions)
+        retranslate_language_submenu(self._tray_lang_actions)
+        retranslate_help_submenu(
+            self._tray_help_submenu, self._tray_act_help_tpl, self._tray_act_help_syn
+        )
 
     def _setup_hotkeys(self) -> None:
         hf = WindowsHotkeyFilter(self._on_hotkey)
-        hf.register(HOTKEY_NEW_NOTE, MOD_ALT | MOD_NOREPEAT, ord("N"))
-        hf.register(HOTKEY_EDIT_NOTE, MOD_ALT | MOD_NOREPEAT, ord("E"))
-        hf.register(HOTKEY_UPDATE_SELECTED, MOD_ALT | MOD_NOREPEAT, ord("U"))
-        hf.register(HOTKEY_RECALC_ALL, MOD_ALT | MOD_NOREPEAT, ord("R"))
         self._app.installNativeEventFilter(hf)
         self._hotkey_filter = hf
+        failed = self._register_configured_hotkeys()
+        if failed:
+            LOG.warning("Some global hotkeys could not be registered: %s", failed)
+
+    def _register_configured_hotkeys(self) -> list[str]:
+        if self._hotkey_filter is None:
+            return []
+        self._hotkey_filter.unregister_all()
+        action_ids = (
+            ("new_note", HOTKEY_NEW_NOTE),
+            ("edit_note", HOTKEY_EDIT_NOTE),
+            ("update_selected", HOTKEY_UPDATE_SELECTED),
+            ("recalc_all", HOTKEY_RECALC_ALL),
+        )
+        bindings = get_hotkeys()
+        failed: list[str] = []
+        for action, hid in action_ids:
+            combo = bindings.get(action, "")
+            if not combo:
+                continue
+            parsed = parse_hotkey_string(combo)
+            if parsed is None:
+                failed.append(combo)
+                continue
+            mods, vk = parsed
+            if not self._hotkey_filter.register(hid, mods, vk):
+                failed.append(combo)
+        return failed
 
     def _on_hotkey(self, hotkey_id: int) -> None:
         if hotkey_id == HOTKEY_NEW_NOTE:
@@ -620,7 +895,7 @@ class SmartNoteCompanion(QObject):
             self._watcher = SchematicWatcher(resolved, self._renderer, parent=self)
             self._watcher.recalculated.connect(self._on_watcher_recalculated)
             self._watcher.markdownSynced.connect(self._on_markdown_synced)
-            self._watcher.errorOccurred.connect(lambda err: self._notify("重算出错", err))
+            self._watcher.errorOccurred.connect(lambda err: self._notify(tr("notify.recalc_error_title"), err))
             self._watcher.start()
         else:
             self._watcher.set_schematic(resolved)
@@ -629,24 +904,24 @@ class SmartNoteCompanion(QObject):
         self._export_project_markdowns_quietly()
 
         if self._tray is not None:
-            self._act_status.setText(f"监听中: {resolved.name}")
+            self._act_status.setText(tr("tray.watching", name=resolved.name))
             self._tray.setToolTip(f"KiCad SmartNote — {resolved.name}")
         if self._dock_bar is not None:
             self._dock_bar.set_schematic_label(resolved.name)
         if self._editor is not None:
             self._editor.menu_bar.set_schematic_label(resolved.name)
         if not silent:
-            self._notify("已绑定原理图", f"当前原理图: {resolved.name}")
+            self._notify(tr("notify.bound_title"), tr("notify.bound_msg", name=resolved.name))
         else:
-            print(f"[SmartNote] 自动绑定当前图纸: {resolved.name}", flush=True)
+            print(f"[SmartNote] Auto-bound active schematic: {resolved.name}", flush=True)
 
     def choose_schematic_dialog(self) -> None:
         start_dir = str(self._schematic_path.parent) if self._schematic_path else ""
         selected, _ = QFileDialog.getOpenFileName(
             None,
-            "选择 KiCad 原理图文件",
+            tr("dialog.select_sch_title"),
             start_dir,
-            "KiCad Schematic (*.kicad_sch)",
+            tr("dialog.select_sch_filter"),
         )
         if selected:
             self.set_schematic(selected)
@@ -701,8 +976,13 @@ class SmartNoteCompanion(QObject):
         )
         detail = f" ({changes_desc})" if changes_desc else ""
         self._notify(
-            "SmartNote 已自动重算更新",
-            f"已刷新 {len(summary.updated_note_ids)} 张卡片{detail}，耗时 {summary.elapsed_ms:.0f} ms。",
+            tr("notify.auto_recalc_title"),
+            tr(
+                "notify.auto_recalc_msg",
+                count=len(summary.updated_note_ids),
+                detail=detail,
+                elapsed=summary.elapsed_ms,
+            ),
         )
 
     def _export_project_markdowns_quietly(self) -> None:
@@ -768,7 +1048,7 @@ class SmartNoteCompanion(QObject):
                 os.startfile(str(notes_dir))  # type: ignore[attr-defined]
             LOG.info("Opened smartnotes directory: %s", notes_dir)
         except OSError as exc:
-            self._notify("无法打开目录", f"{notes_dir}\n{exc}")
+            self._notify(tr("notify.open_dir_error_title"), f"{notes_dir}\n{exc}")
 
     def _resolve_latest_md_fields(
         self,
@@ -832,15 +1112,23 @@ class SmartNoteCompanion(QObject):
         status_note = "Synced" if not result.errors else ", ".join(result.errors)
         if result.wrote_schematic:
             self._notify(
-                "外部 Markdown 已反向同步",
-                f"{result.md_path.name} 已重算写回图纸（{result.elapsed_ms:.0f} ms, {status_note}）。"
-                f"在 KiCad 中可点「↻ 更新」原位刷新或「📋 粘贴」放置最新卡片。",
+                tr("notify.md_synced_title"),
+                tr(
+                    "notify.md_synced_msg",
+                    name=result.md_path.name,
+                    elapsed=result.elapsed_ms,
+                    status=status_note,
+                ),
             )
         else:
             self._notify(
-                "外部 Markdown 已重新渲染",
-                f"{result.md_path.name} 已按最新参数渲染（{result.elapsed_ms:.0f} ms, {status_note}），"
-                f"请点「📋 粘贴」放置到 KiCad 画布。",
+                tr("notify.md_rendered_title"),
+                tr(
+                    "notify.md_rendered_msg",
+                    name=result.md_path.name,
+                    elapsed=result.elapsed_ms,
+                    status=status_note,
+                ),
             )
 
     def recalc_now(self, *, force: bool = False) -> RecalcSummary | None:
@@ -863,7 +1151,7 @@ class SmartNoteCompanion(QObject):
 
         hwnd = self._active_kicad_hwnd()
         if not hwnd:
-            self._notify("提示", "未检测到激活的 KiCad 原理图窗口，已转为重算整张图纸。")
+            self._notify(tr("notify.tip_title"), tr("notify.no_kicad_recalc_all"))
             self.recalc_now(force=True)
             return
 
@@ -923,8 +1211,8 @@ class SmartNoteCompanion(QObject):
                 target_y = float(d["y"])
             else:
                 self._notify(
-                    "暂无可更新的 SmartNote 卡片",
-                    "请先点击「+ 添加」创建卡片，或在 KiCad 中单击选中一张卡片后再点更新。",
+                    tr("notify.no_note_to_update_title"),
+                    tr("notify.no_note_to_update_msg"),
                 )
                 return
 
@@ -997,20 +1285,22 @@ class SmartNoteCompanion(QObject):
             defer_ms=100,
         )
         status_note = "Synced" if eval_res.ok else ", ".join(eval_res.errors)
-        mode_label = "选中卡片已原位替换" if replace_selected else "已按最新参数重算并准备粘贴"
+        title_key = (
+            "notify.updated_replaced_title" if replace_selected else "notify.updated_ready_title"
+        )
         self._notify(
-            f"SmartNote {mode_label}",
-            f"耗时 {card.render_time_ms:.0f} ms ({status_note})，单击画布放置并按 Ctrl+S 保存。",
+            tr(title_key),
+            tr("notify.updated_msg", elapsed=card.render_time_ms, status=status_note),
         )
 
     def paste_latest_note(self) -> None:
         """Menu「📋 粘贴最新卡片到画布」: copy latest rendered SmartNote to Win32 clipboard and send Ctrl+V."""
         if self._last_rendered_paste is None:
-            self._notify("暂无待粘贴卡片", "请先点击「+ 添加」或「✎ 编辑」生成一张 SmartNote 卡片。")
+            self._notify(tr("notify.no_paste_title"), tr("notify.no_paste_msg"))
             return
         hwnd = self._active_kicad_hwnd()
         if not hwnd:
-            self._notify("未检测到 KiCad 窗口", "请先切换到 KiCad 原理图编辑器窗口再点粘贴。")
+            self._notify(tr("notify.no_kicad_paste_title"), tr("notify.no_kicad_paste_msg"))
             return
         data = self._last_rendered_paste
         ok = self._clipboard_bridge.paste_smartnote_into_kicad(
@@ -1095,7 +1385,7 @@ class SmartNoteCompanion(QObject):
         self._ensure_editor().open_note(
             note_id=str(uuid_lib.uuid4()),
             name="",
-            source=DEFAULT_NEW_CARD_TEMPLATE,
+            source=get_default_new_card_template(),
             components=comps,
             x_mm=x_mm,
             y_mm=y_mm,
@@ -1172,7 +1462,12 @@ class SmartNoteCompanion(QObject):
                     for i, n in enumerate(notes)
                 ]
                 chosen, ok = QInputDialog.getItem(
-                    None, "选择要编辑的 SmartNote 卡片", "卡片列表:", labels, 0, False
+                    None,
+                    tr("dialog.pick_note_title"),
+                    tr("dialog.pick_note_label"),
+                    labels,
+                    0,
+                    False,
                 )
                 if not ok:
                     return
@@ -1269,11 +1564,19 @@ class SmartNoteCompanion(QObject):
                 )
                 LOG.info("paste_smartnote_into_kicad returned=%s", pasted)
                 if pasted:
-                    action_label = "替换" if self._edit_replace_selected else "添加"
+                    title_key = (
+                        "notify.pasted_replaced_title"
+                        if self._edit_replace_selected
+                        else "notify.pasted_added_title"
+                    )
                     self._notify(
-                        f"SmartNote 已{action_label}到 KiCad 画布",
-                        f"渲染耗时 {card.render_time_ms:.0f} ms ({card.width_px}×{card.height_px} px)。"
-                        f"在画布点击定位并按 Ctrl+S 保存。",
+                        tr(title_key),
+                        tr(
+                            "notify.pasted_msg",
+                            elapsed=card.render_time_ms,
+                            width=card.width_px,
+                            height=card.height_px,
+                        ),
                     )
                     return
 
@@ -1290,13 +1593,18 @@ class SmartNoteCompanion(QObject):
             if self._watcher is not None:
                 self._watcher.mark_self_write(cooldown_sec=1.5)
             self._notify(
-                "SmartNote 渲染已写回图纸文件",
-                f"卡片已更新 ({card.width_px}×{card.height_px} px, {card.render_time_ms:.0f} ms)。",
+                tr("notify.writeback_title"),
+                tr(
+                    "notify.writeback_msg",
+                    width=card.width_px,
+                    height=card.height_px,
+                    elapsed=card.render_time_ms,
+                ),
             )
         except Exception:
             err_txt = traceback.format_exc()
             LOG.error("Error in _on_editor_commit:\n%s", err_txt)
-            self._notify("SmartNote 渲染失败", "详情已写入 smartnote_runtime.log")
+            self._notify(tr("notify.render_failed_title"), tr("notify.render_failed_msg"))
 
     def shutdown(self) -> None:
         if self._shutting_down:
@@ -1337,6 +1645,12 @@ class SmartNoteCompanion(QObject):
         if self._editor is not None:
             self._editor.close()
             self._editor = None
+        if self._help_dialog is not None:
+            self._help_dialog.close()
+            self._help_dialog = None
+        if self._hotkey_dialog is not None:
+            self._hotkey_dialog.close()
+            self._hotkey_dialog = None
         self._renderer.close()
         if self._tray is not None:
             self._tray.hide()
@@ -1375,6 +1689,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Headless watcher mode: monitor SCH_PATH and auto-recalculate on every KiCad Ctrl+S.",
     )
     parser.add_argument(
+        "--export-notes",
+        type=Path,
+        default=None,
+        metavar="SCH_PATH",
+        help="One-shot CLI mode: aggregate all project SmartNotes into one root Markdown file and exit.",
+    )
+    parser.add_argument(
         "--no-dock",
         action="store_true",
         help="Disable the docked CAD menu bar on KiCad Schematic Editor (use system tray + hotkeys only).",
@@ -1389,6 +1710,16 @@ def main(argv: list[str] | None = None) -> int:
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv if argv is None else ["kicad-smartnote", *argv])
     app.setQuitOnLastWindowClosed(False)
+
+    # Mode 0: One-shot CLI export project notes summary
+    if args.export_notes is not None:
+        init_language()
+        res = export_project_notes_markdown(args.export_notes, lang=get_language())
+        print(
+            f"[SmartNote] Exported {res.note_count} note(s) from {res.schematic_count} schematic(s) "
+            f"-> {res.output_path}"
+        )
+        return 0
 
     # Mode 1: One-shot CLI recalc
     if args.recalc is not None:

@@ -16,11 +16,76 @@
   let previewDebounceTimer = null;
 
   const BG_MODE_CYCLE = ["translucent", "transparent", "solid"];
-  const BG_MODE_LABELS = {
-    translucent: "半透明",
-    transparent: "透明底",
-    solid: "纯白底",
+  let currentLocale = {
+    lang: "zh-CN",
+    nameLabel: "名称",
+    nameFieldTitle: "设置卡片名称（对应项目目录 smartnotes/<名称>.md，留空自动取首行标题）",
+    namePlaceholder: "如 RC滤波计算（留空取首行标题）",
+    shortcutHint: "@ / {{ 补全 · Ctrl+Enter 渲染",
+    bgToggleTitle: "切换卡片底纹：半透明浅底 / 全透明底 / 纯白底",
+    bgLabels: {
+      translucent: "半透明",
+      transparent: "透明底",
+      solid: "纯白底",
+    },
+    themeDark: "暗色",
+    themeLight: "浅色",
+    commitBtn: "完成渲染",
+    resizeGripTitle: "拖动调整编辑窗大小",
+    cmPlaceholder: "输入 Markdown、$LaTeX$ 公式或 {{ R11 / (R11 + R12) | pct(2) }}...",
   };
+
+  function applyLocale(localeDict) {
+    if (!localeDict || typeof localeDict !== "object") return;
+    currentLocale = {
+      ...currentLocale,
+      ...localeDict,
+      bgLabels: {
+        ...currentLocale.bgLabels,
+        ...(localeDict.bgLabels || {}),
+      },
+    };
+    if (currentLocale.lang) {
+      document.documentElement.lang = currentLocale.lang;
+    }
+    const nameField = document.querySelector(".sn-name-field");
+    if (nameField && currentLocale.nameFieldTitle) {
+      nameField.title = currentLocale.nameFieldTitle;
+    }
+    const nameLabel = document.querySelector(".sn-name-label");
+    if (nameLabel && currentLocale.nameLabel) {
+      nameLabel.textContent = currentLocale.nameLabel;
+    }
+    const nameInput = document.getElementById("sn-note-name");
+    if (nameInput && currentLocale.namePlaceholder) {
+      nameInput.placeholder = currentLocale.namePlaceholder;
+    }
+    const hint = document.querySelector(".sn-shortcut-hint");
+    if (hint && currentLocale.shortcutHint) {
+      hint.textContent = currentLocale.shortcutHint;
+    }
+    const bgBtn = document.getElementById("sn-bg-toggle");
+    if (bgBtn) {
+      if (currentLocale.bgToggleTitle) bgBtn.title = currentLocale.bgToggleTitle;
+      bgBtn.textContent = currentLocale.bgLabels[currentBgMode] || currentLocale.bgLabels.translucent;
+    }
+    const themeBtn = document.getElementById("sn-theme-toggle");
+    if (themeBtn) {
+      themeBtn.textContent = currentTheme === "dark" ? currentLocale.themeLight : currentLocale.themeDark;
+    }
+    const commitBtn = document.getElementById("sn-commit-btn");
+    if (commitBtn && currentLocale.commitBtn) {
+      commitBtn.textContent = currentLocale.commitBtn;
+    }
+    const resizeGrip = document.getElementById("sn-resize-grip");
+    if (resizeGrip && currentLocale.resizeGripTitle) {
+      resizeGrip.title = currentLocale.resizeGripTitle;
+    }
+    const cmPlaceholderEl = document.querySelector("#sn-cm-container .cm-placeholder");
+    if (cmPlaceholderEl && currentLocale.cmPlaceholder) {
+      cmPlaceholderEl.textContent = currentLocale.cmPlaceholder;
+    }
+  }
 
   function normalizeBgMode(bgMode, transparentBg) {
     if (typeof bgMode === "string") {
@@ -187,7 +252,7 @@
     document.body.dataset.theme = normalized;
     const toggleBtn = document.getElementById("sn-theme-toggle");
     if (toggleBtn) {
-      toggleBtn.textContent = normalized === "dark" ? "浅色" : "暗色";
+      toggleBtn.textContent = normalized === "dark" ? currentLocale.themeLight : currentLocale.themeDark;
     }
   }
 
@@ -195,7 +260,11 @@
     currentBgMode = normalizeBgMode(mode, undefined);
     const bgBtn = document.getElementById("sn-bg-toggle");
     if (bgBtn) {
-      bgBtn.textContent = BG_MODE_LABELS[currentBgMode] || "半透明";
+      bgBtn.textContent = currentLocale.bgLabels[currentBgMode] || currentLocale.bgLabels.translucent;
+    }
+    const previewCard = document.getElementById("sn-preview-card");
+    if (previewCard) {
+      previewCard.dataset.bg = currentBgMode;
     }
   }
 
@@ -381,7 +450,7 @@
         markdown(),
         syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
         autocompletion({ override: [componentCompletionSource] }),
-        placeholder("输入 Markdown、$LaTeX$ 公式或 {{ R11 / (R11 + R12) | pct(2) }}..."),
+        placeholder(currentLocale.cmPlaceholder),
         keymap.of([
           ...closeBracketsKeymap,
           ...completionKeymap,
@@ -423,6 +492,23 @@
 
   function getEditorValue() {
     return cmView ? cmView.state.doc.toString() : "";
+  }
+
+  function insertEditorText(text) {
+    const snippet = String(text || "");
+    if (!snippet) return;
+    if (!cmView) {
+      initCodeMirror(snippet);
+      triggerLivePreview(snippet);
+      return;
+    }
+    const sel = cmView.state.selection.main;
+    cmView.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: snippet },
+      selection: { anchor: sel.from + snippet.length },
+    });
+    cmView.focus();
+    triggerLivePreview(getEditorValue());
   }
 
   // Wire toolbar buttons & QWebChannel bridge in editor mode
@@ -500,6 +586,7 @@
 
   // Public API invoked by Python QWebEngineView bridge (Phase 2 & Phase 3)
   window.SmartNoteApp = {
+    applyLocale,
     setMode,
     setTheme,
     setBgMode,
@@ -511,6 +598,7 @@
     },
     setEditorValue,
     getEditorValue,
+    insertEditorText,
     getEditorState() {
       return {
         name: getNoteName(),
@@ -541,6 +629,7 @@
       return {
         width: Math.ceil(rect.width),
         height: Math.ceil(rect.height),
+        hasContent: Boolean(elements.bodyEl && elements.bodyEl.innerHTML.trim().length > 0),
       };
     },
     renderPreview(payload) {
@@ -554,15 +643,20 @@
     },
     measureCard() {
       const stage = document.getElementById("sn-render-stage");
+      const bodyEl = document.getElementById("sn-card-body");
       const rect = stage.getBoundingClientRect();
       return {
         width: Math.ceil(rect.width),
         height: Math.ceil(rect.height),
+        hasContent: Boolean(bodyEl && bodyEl.innerHTML.trim().length > 0),
         fontsLoaded: !document.fonts || document.fonts.status === "loaded",
         hasKatex: typeof window.katex !== "undefined",
         hasMarked: typeof window.marked !== "undefined",
         hasCM6: typeof window.CM6 !== "undefined",
       };
+    },
+    triggerLivePreview() {
+      triggerLivePreview(getEditorValue());
     },
   };
 })();

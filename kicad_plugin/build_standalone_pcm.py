@@ -84,58 +84,78 @@ def build_pyinstaller_onedir(
     *,
     dist_dir: Path,
     work_dir: Path,
+    clean: bool = False,
 ) -> Path:
-    """Build `dist_dir/KiCadSmartNote/KiCadSmartNote.exe` using PyInstaller --onedir."""
+    """Build `dist_dir/KiCadSmartNote/KiCadSmartNote.exe` using PyInstaller --onedir.
+
+    Incremental by default (reuses `work_dir` TOC/hook cache for much faster rebuilds);
+    pass `clean=True` after upgrading PySide6 or changing heavy dependencies.
+    """
     dist_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "PyInstaller",
-        "--noconfirm",
-        "--clean",
-        "--onedir",
-        "--windowed",
-        "--name",
-        "KiCadSmartNote",
-        "--distpath",
-        str(dist_dir),
-        "--workpath",
-        str(work_dir),
-        "--specpath",
-        str(work_dir),
-        "--paths",
-        str(SRC_DIR),
-        # Bundle 100% offline frontend assets (HTML, CSS, JS, Marked, KaTeX + 20 woff2 fonts, CodeMirror 6)
-        "--add-data",
-        f"{SRC_DIR / 'ui' / 'web_assets'};ui/web_assets",
-        # Bundle Pint unit definition registries (default_en.txt, constants_en.txt, etc.)
-        "--collect-data",
-        "pint",
-        # Hidden imports needed by QtWebChannel, pywin32, and watchdog on Windows
-        "--hidden-import",
-        "PySide6.QtWebChannel",
-        "--hidden-import",
-        "PySide6.QtWebEngineWidgets",
-        "--hidden-import",
-        "PySide6.QtWebEngineCore",
-        "--hidden-import",
-        "win32gui",
-        "--hidden-import",
-        "win32process",
-        "--hidden-import",
-        "win32clipboard",
-        "--hidden-import",
-        "win32con",
-        "--hidden-import",
-        "watchdog.observers.read_directory_changes",
-    ]
-    for mod in _EXCLUDED_MODULES:
-        cmd.extend(["--exclude-module", mod])
-    cmd.append(str(SRC_DIR / "main.py"))
+    spec_path = work_dir / "KiCadSmartNote.spec"
+    if not clean and spec_path.is_file():
+        cmd = [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            "--distpath",
+            str(dist_dir),
+            "--workpath",
+            str(work_dir),
+            str(spec_path),
+        ]
+        print("[BUILD] Running incremental PyInstaller using cached spec...", flush=True)
+    else:
+        cmd = [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            *(["--clean"] if clean else []),
+            "--onedir",
+            "--windowed",
+            "--name",
+            "KiCadSmartNote",
+            "--distpath",
+            str(dist_dir),
+            "--workpath",
+            str(work_dir),
+            "--specpath",
+            str(work_dir),
+            "--paths",
+            str(SRC_DIR),
+            # Bundle 100% offline frontend assets (HTML, CSS, JS, Marked, KaTeX + 20 woff2 fonts, CodeMirror 6)
+            "--add-data",
+            f"{SRC_DIR / 'ui' / 'web_assets'};ui/web_assets",
+            # Bundle Pint unit definition registries (default_en.txt, constants_en.txt, etc.)
+            "--collect-data",
+            "pint",
+            # Hidden imports needed by QtWebChannel, pywin32, and watchdog on Windows
+            "--hidden-import",
+            "PySide6.QtWebChannel",
+            "--hidden-import",
+            "PySide6.QtWebEngineWidgets",
+            "--hidden-import",
+            "PySide6.QtWebEngineCore",
+            "--hidden-import",
+            "win32gui",
+            "--hidden-import",
+            "win32process",
+            "--hidden-import",
+            "win32clipboard",
+            "--hidden-import",
+            "win32con",
+            "--hidden-import",
+            "watchdog.observers.read_directory_changes",
+        ]
+        for mod in _EXCLUDED_MODULES:
+            cmd.extend(["--exclude-module", mod])
+        cmd.append(str(SRC_DIR / "main.py"))
+        print("[BUILD] Running full PyInstaller --onedir...", flush=True)
 
-    print("[BUILD] Running PyInstaller --onedir...", flush=True)
     subprocess.run(cmd, check=True, cwd=str(REPO_ROOT))
 
     bundle_dir = dist_dir / "KiCadSmartNote"
@@ -149,6 +169,7 @@ def pack_standalone_pcm_zip(
     *,
     bundle_dir: Path,
     output_zip: Path | None = None,
+    compresslevel: int = 6,
 ) -> Path:
     """Pack `bundle_dir` + PCM metadata/icons/plugin launcher into a KiCad 9 PCM `.zip`."""
     meta = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
@@ -161,7 +182,9 @@ def pack_standalone_pcm_zip(
     icon_24 = _render_icon_png(24)
 
     file_count = 0
-    with zipfile.ZipFile(out_zip, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    with zipfile.ZipFile(
+        out_zip, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=compresslevel
+    ) as zf:
         zf.writestr("metadata.json", METADATA_PATH.read_text(encoding="utf-8"))
         zf.writestr("resources/icon.png", icon_64)
         zf.writestr(
@@ -205,6 +228,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Reuse existing dist/KiCadSmartNote bundle instead of re-running PyInstaller",
     )
     parser.add_argument(
+        "--clean",
+        action="store_true",
+        help="Force a full clean PyInstaller rebuild (slower; default is incremental cache reuse)",
+    )
+    parser.add_argument(
+        "--fast-zip",
+        action="store_true",
+        help="Use fast ZIP compression (level=1) for rapid local test builds",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -220,9 +253,15 @@ def main(argv: list[str] | None = None) -> int:
         if not (bundle_dir / "KiCadSmartNote.exe").is_file():
             raise SystemExit(f"Existing bundle not found: {bundle_dir}")
     else:
-        bundle_dir = build_pyinstaller_onedir(dist_dir=dist_dir, work_dir=work_dir)
+        bundle_dir = build_pyinstaller_onedir(
+            dist_dir=dist_dir, work_dir=work_dir, clean=args.clean
+        )
 
-    pack_standalone_pcm_zip(bundle_dir=bundle_dir, output_zip=args.output)
+    pack_standalone_pcm_zip(
+        bundle_dir=bundle_dir,
+        output_zip=args.output,
+        compresslevel=1 if args.fast_zip else 6,
+    )
     return 0
 
 

@@ -7,10 +7,26 @@ toolbar onto KiCad 9's Schematic Editor and auto-binds the currently open schema
 
 from __future__ import annotations
 
+import ctypes
 import json
+import locale
 import subprocess
 import sys
 from pathlib import Path
+
+
+def _is_chinese_ui_locale() -> bool:
+    if sys.platform == "win32":
+        try:
+            lang_id = int(ctypes.windll.kernel32.GetUserDefaultUILanguage())
+            return (lang_id & 0x3FF) == 0x04
+        except Exception:
+            pass
+    try:
+        loc = locale.getlocale()[0] or ""
+        return str(loc).lower().startswith("zh")
+    except Exception:
+        return False
 
 try:
     import pcbnew
@@ -55,7 +71,11 @@ if pcbnew is not None:  # pragma: no cover - runs inside KiCad 9 process
 
     class KiCadSmartNoteActionPlugin(pcbnew.ActionPlugin):
         def defaults(self) -> None:
-            self.name = "KiCad SmartNote (原理图参数化图注)"
+            self.name = (
+                "KiCad SmartNote (原理图参数化图注)"
+                if _is_chinese_ui_locale()
+                else "KiCad SmartNote (Parametric Schematic Notes)"
+            )
             self.category = "Documentation"
             self.description = (
                 "Launch KiCad SmartNote draggable schematic toolbar, live floating editor "

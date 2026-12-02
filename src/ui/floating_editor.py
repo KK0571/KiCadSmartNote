@@ -29,6 +29,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from engine.evaluator import ComponentInfo, render_template
+from i18n import get_editor_locale_dict
 from kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, normalize_bg_mode
 from ui.card_renderer import EDITOR_HTML_PATH
 from ui.docked_menubar import EditorIntegratedMenuBar
@@ -386,6 +387,27 @@ class FloatingEditorWindow(QWidget):
 
         self._run_js("window.SmartNoteApp.setMode('editor');")
         self._page_ready = True
+        self.apply_locale()
+
+    def apply_locale(self, lang: str | None = None) -> None:
+        """Apply the active (or specified) language to the integrated header bar and web editor."""
+        self._menu_bar.retranslate_ui()
+        if self._page_ready:
+            locale_dict = get_editor_locale_dict(lang)
+            self._view.page().runJavaScript(
+                f"window.SmartNoteApp.applyLocale({json.dumps(locale_dict, ensure_ascii=False)});"
+            )
+
+    def retranslate_ui(self) -> None:
+        self.apply_locale()
+
+    def insert_text(self, text: str) -> None:
+        """Insert a template or syntax snippet at the cursor in the active CodeMirror 6 editor."""
+        if not self._page_ready or not text:
+            return
+        self._view.page().runJavaScript(
+            f"window.SmartNoteApp.insertEditorText({json.dumps(text, ensure_ascii=False)});"
+        )
 
     def _run_js(self, script: str, timeout_ms: int = 3000) -> Any:
         loop = QEventLoop()
@@ -448,6 +470,7 @@ class FloatingEditorWindow(QWidget):
         self._run_js(
             f"""(() => {{
                 window.SmartNoteApp.setMode('editor');
+                window.SmartNoteApp.applyLocale({json.dumps(get_editor_locale_dict(), ensure_ascii=False)});
                 window.SmartNoteApp.setTheme({json.dumps(theme)});
                 window.SmartNoteApp.setBgMode({json.dumps(resolved_bg)});
                 window.SmartNoteApp.setNoteName({json.dumps(name)});
@@ -472,18 +495,16 @@ class FloatingEditorWindow(QWidget):
     def set_bg_mode(self, bg_mode: str) -> None:
         """Switch the active card background style live from the menu without closing the editor."""
         resolved_bg = normalize_bg_mode(bg_mode)
+        changed = resolved_bg != self._current_bg_mode
         self._current_bg_mode = resolved_bg
         self._menu_bar.set_bg_mode_checked(resolved_bg)
-        if not self._page_ready:
+        if not self._page_ready or not changed:
             return
-        self._run_js(f"window.SmartNoteApp.setBgMode({json.dumps(resolved_bg)});")
+        # Fire-and-forget JS update avoids nested QEventLoop re-entrancy inside QWebChannel slots
+        script = f"window.SmartNoteApp.setBgMode({json.dumps(resolved_bg)});"
         if self._is_editing:
-            state = self._run_js_json("window.SmartNoteApp.getEditorState()") or {}
-            self._on_preview_requested(
-                str(state.get("source", "")),
-                str(state.get("theme", self._current_theme)),
-                resolved_bg,
-            )
+            script += "window.SmartNoteApp.triggerLivePreview();"
+        self._view.page().runJavaScript(script)
 
     def _position_near(self, screen_pos: tuple[int, int] | None) -> None:
         screen = QGuiApplication.primaryScreen()
@@ -511,7 +532,8 @@ class FloatingEditorWindow(QWidget):
         if resolved_bg != self._current_bg_mode:
             self._current_bg_mode = resolved_bg
             self._menu_bar.set_bg_mode_checked(resolved_bg)
-            self.bgModeChanged.emit(resolved_bg)
+            # Defer signal emission out of the QWebChannel IPC slot to avoid re-entrant JS calls
+            QTimer.singleShot(0, lambda m=resolved_bg: self.bgModeChanged.emit(m))
 
         eval_res = render_template(source, self._components)
         if not eval_res.ok:

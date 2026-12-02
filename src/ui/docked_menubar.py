@@ -21,6 +21,15 @@ from PySide6.QtCore import QPoint, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QMouseEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QWidget
 
+from hotkeys import format_hotkey_suffix
+from i18n import (
+    LANG_AUTO,
+    LANG_EN_US,
+    LANG_ZH_CN,
+    get_language_pref,
+    normalize_lang_pref,
+    tr,
+)
 from kicad_bridge.coord_mapper import WindowRect, get_foreground_kicad_window
 from kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, normalize_bg_mode
 
@@ -29,9 +38,15 @@ _DEFAULT_OFFSET_FROM_TOP = 34
 _PREFS_PATH = Path.home() / ".kicad_smartnote_dock.json"
 
 BG_MODE_MENU_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("translucent", "半透明浅底（默认）"),
-    ("transparent", "全透明底"),
-    ("solid", "纯白 / 纯色底"),
+    ("translucent", "bg.translucent"),
+    ("transparent", "bg.transparent"),
+    ("solid", "bg.solid"),
+)
+
+LANG_MENU_OPTIONS: tuple[tuple[str, str], ...] = (
+    (LANG_AUTO, "lang.auto"),
+    (LANG_ZH_CN, "lang.zh_CN"),
+    (LANG_EN_US, "lang.en_US"),
 )
 
 
@@ -41,14 +56,15 @@ def build_bg_mode_submenu(
     *,
     initial_mode: str = DEFAULT_BG_MODE,
 ) -> dict[str, QAction]:
-    """Build a mutually exclusive '🎨 卡片底纹' submenu and return `{mode: QAction}`."""
-    submenu = parent_menu.addMenu("🎨 卡片底纹")
+    """Build a mutually exclusive card-background submenu and return `{mode: QAction}`."""
+    submenu = parent_menu.addMenu(tr("bg.submenu"))
+    submenu.setObjectName("SnBgModeSubmenu")
     group = QActionGroup(submenu)
     group.setExclusive(True)
     resolved = normalize_bg_mode(initial_mode)
     actions: dict[str, QAction] = {}
-    for mode, label in BG_MODE_MENU_OPTIONS:
-        act = QAction(label, submenu)
+    for mode, label_key in BG_MODE_MENU_OPTIONS:
+        act = QAction(tr(label_key), submenu)
         act.setCheckable(True)
         act.setChecked(mode == resolved)
         act.triggered.connect(lambda checked=False, m=mode: on_selected(m))
@@ -56,6 +72,80 @@ def build_bg_mode_submenu(
         submenu.addAction(act)
         actions[mode] = act
     return actions
+
+
+def retranslate_bg_mode_submenu(actions: dict[str, QAction]) -> None:
+    """Update localized labels for an existing background-mode submenu."""
+    submenu = None
+    for mode, label_key in BG_MODE_MENU_OPTIONS:
+        act = actions.get(mode)
+        if act is not None:
+            act.setText(tr(label_key))
+            if submenu is None and isinstance(act.parent(), QMenu):
+                submenu = act.parent()
+    if submenu is not None:
+        submenu.setTitle(tr("bg.submenu"))
+
+
+def build_language_submenu(
+    parent_menu: QMenu,
+    on_selected: Callable[[str], None],
+    *,
+    initial_pref: str | None = None,
+) -> dict[str, QAction]:
+    """Build a mutually exclusive Language submenu and return `{pref: QAction}`."""
+    submenu = parent_menu.addMenu(tr("lang.submenu"))
+    submenu.setObjectName("SnLanguageSubmenu")
+    group = QActionGroup(submenu)
+    group.setExclusive(True)
+    resolved = normalize_lang_pref(initial_pref if initial_pref is not None else get_language_pref())
+    actions: dict[str, QAction] = {}
+    for pref, label_key in LANG_MENU_OPTIONS:
+        act = QAction(tr(label_key), submenu)
+        act.setCheckable(True)
+        act.setChecked(pref == resolved)
+        act.triggered.connect(lambda checked=False, p=pref: on_selected(p))
+        group.addAction(act)
+        submenu.addAction(act)
+        actions[pref] = act
+    return actions
+
+
+def retranslate_language_submenu(actions: dict[str, QAction]) -> None:
+    """Update localized labels for an existing language submenu."""
+    submenu = None
+    for pref, label_key in LANG_MENU_OPTIONS:
+        act = actions.get(pref)
+        if act is not None:
+            act.setText(tr(label_key))
+            if submenu is None and isinstance(act.parent(), QMenu):
+                submenu = act.parent()
+    if submenu is not None:
+        submenu.setTitle(tr("lang.submenu"))
+
+
+def build_help_submenu(
+    parent_menu: QMenu,
+    on_templates: Callable[[], None],
+    on_syntax: Callable[[], None],
+) -> tuple[QMenu, QAction, QAction]:
+    """Build a Help & Templates submenu returning `(submenu, act_templates, act_syntax)`."""
+    submenu = parent_menu.addMenu(tr("menu.help_submenu"))
+    submenu.setObjectName("SnHelpSubmenu")
+    act_tpl = QAction(tr("menu.help_templates"), submenu)
+    act_tpl.triggered.connect(lambda checked=False: on_templates())
+    submenu.addAction(act_tpl)
+
+    act_syn = QAction(tr("menu.help_syntax"), submenu)
+    act_syn.triggered.connect(lambda checked=False: on_syntax())
+    submenu.addAction(act_syn)
+    return submenu, act_tpl, act_syn
+
+
+def retranslate_help_submenu(submenu: QMenu, act_tpl: QAction, act_syn: QAction) -> None:
+    submenu.setTitle(tr("menu.help_submenu"))
+    act_tpl.setText(tr("menu.help_templates"))
+    act_syn.setText(tr("menu.help_syntax"))
 
 
 class DockedKiCadMenuBar(QWidget):
@@ -67,9 +157,14 @@ class DockedKiCadMenuBar(QWidget):
     updateAllRequested = Signal()
     pasteLatestRequested = Signal()
     openNotesDirRequested = Signal()
+    exportNotesRequested = Signal()
+    openTemplatesRequested = Signal()
+    openSyntaxHelpRequested = Signal()
+    hotkeySettingsRequested = Signal()
     selectSchematicRequested = Signal()
     watchToggled = Signal(bool)
     bgModeChanged = Signal(str)
+    languageChanged = Signal(str)
     kicadTitleChanged = Signal(str)
     quitRequested = Signal()
 
@@ -83,6 +178,7 @@ class DockedKiCadMenuBar(QWidget):
         self._suspended = False
         self._last_kicad_window: WindowRect | None = None
         self._last_title: str = ""
+        self._schematic_label: str = ""
         self._prefs_path = prefs_path or _PREFS_PATH
 
         # Offset relative to KiCad window's top-right corner in logical Qt pixels
@@ -158,7 +254,6 @@ class DockedKiCadMenuBar(QWidget):
         self._grip = QLabel("⋮⋮", self)
         self._grip.setObjectName("SnDragGrip")
         self._grip.setCursor(Qt.CursorShape.SizeAllCursor)
-        self._grip.setToolTip("按住拖动可调整 SmartNote 菜单条位置")
         layout.addWidget(self._grip)
 
         # Primary dropdown menu button
@@ -168,92 +263,102 @@ class DockedKiCadMenuBar(QWidget):
         self._menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
         menu = QMenu(self._menu_btn)
-        self._act_sch = QAction("自动跟随当前图纸", menu)
+        self._act_sch = QAction("", menu)
         self._act_sch.setEnabled(False)
         menu.addAction(self._act_sch)
         menu.addSeparator()
 
-        act_add = QAction("➕ 添加 SmartNote 到图纸 (Alt+N)", menu)
-        act_add.triggered.connect(self.addRequested.emit)
-        menu.addAction(act_add)
+        self._act_add = QAction("", menu)
+        self._act_add.triggered.connect(self.addRequested.emit)
+        menu.addAction(self._act_add)
 
-        act_edit = QAction("✎ 编辑选中 SmartNote (Alt+E)", menu)
-        act_edit.triggered.connect(self.editSelectedRequested.emit)
-        menu.addAction(act_edit)
+        self._act_edit = QAction("", menu)
+        self._act_edit.triggered.connect(self.editSelectedRequested.emit)
+        menu.addAction(self._act_edit)
 
-        act_upd_sel = QAction("↻ 更新选中 SmartNote (Alt+U)", menu)
-        act_upd_sel.triggered.connect(self.updateSelectedRequested.emit)
-        menu.addAction(act_upd_sel)
+        self._act_upd_sel = QAction("", menu)
+        self._act_upd_sel.triggered.connect(self.updateSelectedRequested.emit)
+        menu.addAction(self._act_upd_sel)
 
-        act_upd_all = QAction("⟳ 更新图纸全部 SmartNote (Alt+R)", menu)
-        act_upd_all.triggered.connect(self.updateAllRequested.emit)
-        menu.addAction(act_upd_all)
+        self._act_upd_all = QAction("", menu)
+        self._act_upd_all.triggered.connect(self.updateAllRequested.emit)
+        menu.addAction(self._act_upd_all)
 
-        act_paste = QAction("📋 粘贴最新卡片到画布 (Ctrl+V)", menu)
-        act_paste.triggered.connect(self.pasteLatestRequested.emit)
-        menu.addAction(act_paste)
+        self._act_paste = QAction("", menu)
+        self._act_paste.triggered.connect(self.pasteLatestRequested.emit)
+        menu.addAction(self._act_paste)
 
-        act_notes_dir = QAction("📝 打开 Markdown 源码目录 (smartnotes)", menu)
-        act_notes_dir.triggered.connect(self.openNotesDirRequested.emit)
-        menu.addAction(act_notes_dir)
+        self._act_notes_dir = QAction("", menu)
+        self._act_notes_dir.triggered.connect(self.openNotesDirRequested.emit)
+        menu.addAction(self._act_notes_dir)
+
+        self._act_export_notes = QAction("", menu)
+        self._act_export_notes.triggered.connect(self.exportNotesRequested.emit)
+        menu.addAction(self._act_export_notes)
 
         menu.addSeparator()
-        act_bind = QAction("📂 手动指定原理图 (.kicad_sch)...", menu)
-        act_bind.triggered.connect(self.selectSchematicRequested.emit)
-        menu.addAction(act_bind)
+        self._act_bind = QAction("", menu)
+        self._act_bind.triggered.connect(self.selectSchematicRequested.emit)
+        menu.addAction(self._act_bind)
 
-        self._act_watch = QAction("自动监听保存 (watchdog)", menu)
+        self._act_watch = QAction("", menu)
         self._act_watch.setCheckable(True)
         self._act_watch.setChecked(True)
         self._act_watch.toggled.connect(self.watchToggled.emit)
         menu.addAction(self._act_watch)
 
         self._bg_mode_actions = build_bg_mode_submenu(menu, self.bgModeChanged.emit)
+        self._lang_actions = build_language_submenu(menu, self.languageChanged.emit)
+
+        self._act_hotkeys = QAction("", menu)
+        self._act_hotkeys.triggered.connect(self.hotkeySettingsRequested.emit)
+        menu.addAction(self._act_hotkeys)
+
+        self._help_submenu, self._act_help_tpl, self._act_help_syn = build_help_submenu(
+            menu,
+            self.openTemplatesRequested.emit,
+            self.openSyntaxHelpRequested.emit,
+        )
 
         menu.addSeparator()
-        act_reset = QAction("重置菜单条到右上角", menu)
-        act_reset.triggered.connect(self.reset_position)
-        menu.addAction(act_reset)
+        self._act_reset = QAction("", menu)
+        self._act_reset.triggered.connect(self.reset_position)
+        menu.addAction(self._act_reset)
 
-        act_hide = QAction("隐藏顶部菜单条（保留托盘）", menu)
-        act_hide.triggered.connect(lambda: self.set_dock_enabled(False))
-        menu.addAction(act_hide)
+        self._act_hide = QAction("", menu)
+        self._act_hide.triggered.connect(lambda: self.set_dock_enabled(False))
+        menu.addAction(self._act_hide)
 
-        act_quit = QAction("⏻ 退出 SmartNote", menu)
-        act_quit.triggered.connect(self.quitRequested.emit)
-        menu.addAction(act_quit)
+        self._act_quit = QAction("", menu)
+        self._act_quit.triggered.connect(self.quitRequested.emit)
+        menu.addAction(self._act_quit)
 
         self._menu_btn.setMenu(menu)
         layout.addWidget(self._menu_btn)
 
         # Quick one-click buttons right beside the menu
-        btn_add = QPushButton("+ 添加", self)
-        btn_add.setToolTip("自动绑定当前图纸并添加 SmartNote 卡片 (Alt+N)")
-        btn_add.clicked.connect(self.addRequested.emit)
-        layout.addWidget(btn_add)
+        self._btn_add = QPushButton("", self)
+        self._btn_add.clicked.connect(self.addRequested.emit)
+        layout.addWidget(self._btn_add)
 
-        btn_edit = QPushButton("✎ 编辑", self)
-        btn_edit.setToolTip("编辑选中的 SmartNote 卡片 (Alt+E)")
-        btn_edit.clicked.connect(self.editSelectedRequested.emit)
-        layout.addWidget(btn_edit)
+        self._btn_edit = QPushButton("", self)
+        self._btn_edit.clicked.connect(self.editSelectedRequested.emit)
+        layout.addWidget(self._btn_edit)
 
-        btn_upd = QPushButton("↻ 更新", self)
-        btn_upd.setToolTip("更新选中的 SmartNote 卡片 (Alt+U)；菜单可批量更新全部 (Alt+R)")
-        btn_upd.clicked.connect(self.updateSelectedRequested.emit)
-        layout.addWidget(btn_upd)
+        self._btn_upd = QPushButton("", self)
+        self._btn_upd.clicked.connect(self.updateSelectedRequested.emit)
+        layout.addWidget(self._btn_upd)
 
-        btn_paste = QPushButton("📋 粘贴", self)
-        btn_paste.setToolTip("将最近渲染好的 SmartNote 卡片直接粘贴到 KiCad 画布 (Ctrl+V)")
-        btn_paste.clicked.connect(self.pasteLatestRequested.emit)
-        layout.addWidget(btn_paste)
+        self._btn_paste = QPushButton("", self)
+        self._btn_paste.clicked.connect(self.pasteLatestRequested.emit)
+        layout.addWidget(self._btn_paste)
 
-        btn_quit = QPushButton("✕", self)
-        btn_quit.setObjectName("SnQuitBtn")
-        btn_quit.setToolTip("退出 SmartNote")
-        btn_quit.clicked.connect(self.quitRequested.emit)
-        layout.addWidget(btn_quit)
+        self._btn_quit = QPushButton("✕", self)
+        self._btn_quit.setObjectName("SnQuitBtn")
+        self._btn_quit.clicked.connect(self.quitRequested.emit)
+        layout.addWidget(self._btn_quit)
 
-        self.adjustSize()
+        self.retranslate_ui()
 
         # Lightweight geometry tracker (180ms) to dock seamlessly onto KiCad eeschema
         self._track_timer = QTimer(self)
@@ -378,7 +483,10 @@ class DockedKiCadMenuBar(QWidget):
             self._sync_to_kicad_window()
 
     def set_schematic_label(self, label: str) -> None:
-        self._act_sch.setText(f"当前图纸: {label}")
+        self._schematic_label = label
+        self._act_sch.setText(
+            tr("menu.current_sch", label=label) if label else tr("menu.auto_follow_sch")
+        )
 
     def set_watch_checked(self, checked: bool) -> None:
         self._act_watch.blockSignals(True)
@@ -391,6 +499,52 @@ class DockedKiCadMenuBar(QWidget):
             act.blockSignals(True)
             act.setChecked(mode == resolved)
             act.blockSignals(False)
+
+    def set_language_checked(self, pref: str) -> None:
+        resolved = normalize_lang_pref(pref)
+        for lang_pref, act in self._lang_actions.items():
+            act.blockSignals(True)
+            act.setChecked(lang_pref == resolved)
+            act.blockSignals(False)
+
+    def retranslate_ui(self) -> None:
+        hk_new = format_hotkey_suffix("new_note")
+        hk_edit = format_hotkey_suffix("edit_note")
+        hk_upd = format_hotkey_suffix("update_selected")
+        hk_all = format_hotkey_suffix("recalc_all")
+
+        self._grip.setToolTip(tr("dock.grip_tip"))
+        self.set_schematic_label(self._schematic_label)
+        self._act_add.setText(tr("menu.add_note", hk=hk_new))
+        self._act_edit.setText(tr("menu.edit_selected", hk=hk_edit))
+        self._act_upd_sel.setText(tr("menu.update_selected", hk=hk_upd))
+        self._act_upd_all.setText(tr("menu.update_all", hk=hk_all))
+        self._act_paste.setText(tr("menu.paste_latest"))
+        self._act_notes_dir.setText(tr("menu.open_notes_dir"))
+        self._act_export_notes.setText(tr("menu.export_notes"))
+        self._act_bind.setText(tr("menu.select_sch"))
+        self._act_watch.setText(tr("menu.auto_watch"))
+        self._act_hotkeys.setText(tr("menu.hotkey_settings"))
+        self._act_reset.setText(tr("menu.reset_bar_pos"))
+        self._act_hide.setText(tr("menu.hide_dock_bar"))
+        self._act_quit.setText(tr("menu.quit"))
+        retranslate_bg_mode_submenu(self._bg_mode_actions)
+        retranslate_language_submenu(self._lang_actions)
+        retranslate_help_submenu(self._help_submenu, self._act_help_tpl, self._act_help_syn)
+        self.set_language_checked(get_language_pref())
+
+        self._btn_add.setText(tr("btn.add"))
+        self._btn_add.setToolTip(tr("btn.add_tip", hk=hk_new))
+        self._btn_edit.setText(tr("btn.edit"))
+        self._btn_edit.setToolTip(tr("btn.edit_tip", hk=hk_edit))
+        self._btn_upd.setText(tr("btn.update"))
+        self._btn_upd.setToolTip(tr("btn.update_tip", hk=hk_upd, hk_all=hk_all))
+        self._btn_paste.setText(tr("btn.paste"))
+        self._btn_paste.setToolTip(tr("btn.paste_tip"))
+        self._btn_quit.setToolTip(tr("btn.quit_tip"))
+        self.adjustSize()
+        if self.isVisible():
+            self._sync_to_kicad_window()
 
     def _sync_to_kicad_window(self) -> None:
         if self._dragging:
@@ -445,15 +599,21 @@ class EditorIntegratedMenuBar(QWidget):
     updateAllRequested = Signal()
     pasteLatestRequested = Signal()
     openNotesDirRequested = Signal()
+    exportNotesRequested = Signal()
+    openTemplatesRequested = Signal()
+    openSyntaxHelpRequested = Signal()
+    hotkeySettingsRequested = Signal()
     selectSchematicRequested = Signal()
     watchToggled = Signal(bool)
     bgModeChanged = Signal(str)
+    languageChanged = Signal(str)
     quitRequested = Signal()
     closeEditorRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._theme: str = "light"
+        self._schematic_label: str = ""
         self._dragging: bool = False
         self._drag_start_global: QPoint = QPoint()
         self._drag_start_win_pos: QPoint = QPoint()
@@ -462,7 +622,6 @@ class EditorIntegratedMenuBar(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(34)
         self.setCursor(Qt.CursorShape.SizeAllCursor)
-        self.setToolTip("按住顶部栏空白处可拖动移动 SmartNote 编辑窗")
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 3, 6, 3)
@@ -471,7 +630,6 @@ class EditorIntegratedMenuBar(QWidget):
         self._grip = QLabel("⋮⋮", self)
         self._grip.setObjectName("SnEditorDragGrip")
         self._grip.setCursor(Qt.CursorShape.SizeAllCursor)
-        self._grip.setToolTip("按住拖动可移动 SmartNote 编辑窗")
         layout.addWidget(self._grip)
 
         self._menu_btn = QToolButton(self)
@@ -481,79 +639,88 @@ class EditorIntegratedMenuBar(QWidget):
         self._menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
         menu = QMenu(self._menu_btn)
-        self._act_sch = QAction("自动跟随当前图纸", menu)
+        self._act_sch = QAction("", menu)
         self._act_sch.setEnabled(False)
         menu.addAction(self._act_sch)
         menu.addSeparator()
 
-        act_add = QAction("➕ 添加 SmartNote 到图纸 (Alt+N)", menu)
-        act_add.triggered.connect(self.addRequested.emit)
-        menu.addAction(act_add)
+        self._act_add = QAction("", menu)
+        self._act_add.triggered.connect(self.addRequested.emit)
+        menu.addAction(self._act_add)
 
-        act_edit = QAction("✎ 编辑选中 SmartNote (Alt+E)", menu)
-        act_edit.triggered.connect(self.editSelectedRequested.emit)
-        menu.addAction(act_edit)
+        self._act_edit = QAction("", menu)
+        self._act_edit.triggered.connect(self.editSelectedRequested.emit)
+        menu.addAction(self._act_edit)
 
-        act_upd_sel = QAction("↻ 更新选中 SmartNote (Alt+U)", menu)
-        act_upd_sel.triggered.connect(self.updateSelectedRequested.emit)
-        menu.addAction(act_upd_sel)
+        self._act_upd_sel = QAction("", menu)
+        self._act_upd_sel.triggered.connect(self.updateSelectedRequested.emit)
+        menu.addAction(self._act_upd_sel)
 
-        act_upd_all = QAction("⟳ 更新图纸全部 SmartNote (Alt+R)", menu)
-        act_upd_all.triggered.connect(self.updateAllRequested.emit)
-        menu.addAction(act_upd_all)
+        self._act_upd_all = QAction("", menu)
+        self._act_upd_all.triggered.connect(self.updateAllRequested.emit)
+        menu.addAction(self._act_upd_all)
 
-        act_paste = QAction("📋 粘贴最新卡片到画布 (Ctrl+V)", menu)
-        act_paste.triggered.connect(self.pasteLatestRequested.emit)
-        menu.addAction(act_paste)
+        self._act_paste = QAction("", menu)
+        self._act_paste.triggered.connect(self.pasteLatestRequested.emit)
+        menu.addAction(self._act_paste)
 
-        act_notes_dir = QAction("📝 打开 Markdown 源码目录 (smartnotes)", menu)
-        act_notes_dir.triggered.connect(self.openNotesDirRequested.emit)
-        menu.addAction(act_notes_dir)
+        self._act_notes_dir = QAction("", menu)
+        self._act_notes_dir.triggered.connect(self.openNotesDirRequested.emit)
+        menu.addAction(self._act_notes_dir)
+
+        self._act_export_notes = QAction("", menu)
+        self._act_export_notes.triggered.connect(self.exportNotesRequested.emit)
+        menu.addAction(self._act_export_notes)
 
         menu.addSeparator()
-        act_bind = QAction("📂 手动指定原理图 (.kicad_sch)...", menu)
-        act_bind.triggered.connect(self.selectSchematicRequested.emit)
-        menu.addAction(act_bind)
+        self._act_bind = QAction("", menu)
+        self._act_bind.triggered.connect(self.selectSchematicRequested.emit)
+        menu.addAction(self._act_bind)
 
-        self._act_watch = QAction("自动监听保存 (watchdog)", menu)
+        self._act_watch = QAction("", menu)
         self._act_watch.setCheckable(True)
         self._act_watch.setChecked(True)
         self._act_watch.toggled.connect(self.watchToggled.emit)
         menu.addAction(self._act_watch)
 
         self._bg_mode_actions = build_bg_mode_submenu(menu, self.bgModeChanged.emit)
+        self._lang_actions = build_language_submenu(menu, self.languageChanged.emit)
+
+        self._act_hotkeys = QAction("", menu)
+        self._act_hotkeys.triggered.connect(self.hotkeySettingsRequested.emit)
+        menu.addAction(self._act_hotkeys)
+
+        self._help_submenu, self._act_help_tpl, self._act_help_syn = build_help_submenu(
+            menu,
+            self.openTemplatesRequested.emit,
+            self.openSyntaxHelpRequested.emit,
+        )
 
         menu.addSeparator()
-        act_quit = QAction("⏻ 退出 SmartNote", menu)
-        act_quit.triggered.connect(self.quitRequested.emit)
-        menu.addAction(act_quit)
+        self._act_quit = QAction("", menu)
+        self._act_quit.triggered.connect(self.quitRequested.emit)
+        menu.addAction(self._act_quit)
 
         self._menu_btn.setMenu(menu)
         layout.addWidget(self._menu_btn)
 
-        for label, tip, sig in (
-            ("+ 添加", "自动绑定当前图纸并添加 SmartNote 卡片 (Alt+N)", self.addRequested),
-            ("✎ 编辑", "编辑选中的 SmartNote 卡片 (Alt+E)", self.editSelectedRequested),
-            (
-                "↻ 更新",
-                "更新选中的 SmartNote 卡片 (Alt+U)；菜单可批量更新全部 (Alt+R)",
-                self.updateSelectedRequested,
-            ),
-            (
-                "📋 粘贴",
-                "将最近渲染好的 SmartNote 卡片直接粘贴到 KiCad 画布 (Ctrl+V)",
-                self.pasteLatestRequested,
-            ),
+        self._quick_buttons: list[tuple[QPushButton, str, str]] = []
+        for label_key, tip_key, sig in (
+            ("btn.add", "btn.add_tip", self.addRequested),
+            ("btn.edit", "btn.edit_tip", self.editSelectedRequested),
+            ("btn.update", "btn.update_tip", self.updateSelectedRequested),
+            ("btn.paste", "btn.paste_tip", self.pasteLatestRequested),
+            ("btn.help", "btn.help_tip", self.openTemplatesRequested),
         ):
-            btn = QPushButton(label, self)
+            btn = QPushButton("", self)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(tip)
             btn.clicked.connect(sig.emit)
             layout.addWidget(btn)
+            self._quick_buttons.append((btn, label_key, tip_key))
 
         layout.addStretch(1)
 
-        self._sch_badge = QLabel("拖动可移动窗口", self)
+        self._sch_badge = QLabel("", self)
         self._sch_badge.setObjectName("SnEditorSchBadge")
         self._sch_badge.setCursor(Qt.CursorShape.SizeAllCursor)
         layout.addWidget(self._sch_badge)
@@ -561,15 +728,20 @@ class EditorIntegratedMenuBar(QWidget):
         self._btn_close = QPushButton("✕", self)
         self._btn_close.setObjectName("SnEditorCloseBtn")
         self._btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn_close.setToolTip("关闭编辑窗（不渲染）")
         self._btn_close.clicked.connect(self.closeEditorRequested.emit)
         layout.addWidget(self._btn_close)
 
+        self.retranslate_ui()
         self.set_theme("light")
 
     def set_schematic_label(self, label: str) -> None:
-        self._act_sch.setText(f"当前图纸: {label}")
-        self._sch_badge.setText(label)
+        self._schematic_label = label
+        if label:
+            self._act_sch.setText(tr("menu.current_sch", label=label))
+            self._sch_badge.setText(label)
+        else:
+            self._act_sch.setText(tr("menu.auto_follow_sch"))
+            self._sch_badge.setText(tr("editor_bar.drag_hint"))
 
     def set_watch_checked(self, checked: bool) -> None:
         self._act_watch.blockSignals(True)
@@ -582,6 +754,47 @@ class EditorIntegratedMenuBar(QWidget):
             act.blockSignals(True)
             act.setChecked(mode == resolved)
             act.blockSignals(False)
+
+    def set_language_checked(self, pref: str) -> None:
+        resolved = normalize_lang_pref(pref)
+        for lang_pref, act in self._lang_actions.items():
+            act.blockSignals(True)
+            act.setChecked(lang_pref == resolved)
+            act.blockSignals(False)
+
+    def retranslate_ui(self) -> None:
+        hk_new = format_hotkey_suffix("new_note")
+        hk_edit = format_hotkey_suffix("edit_note")
+        hk_upd = format_hotkey_suffix("update_selected")
+        hk_all = format_hotkey_suffix("recalc_all")
+
+        self.setToolTip(tr("editor_bar.header_tip"))
+        self._grip.setToolTip(tr("editor_bar.grip_tip"))
+        self.set_schematic_label(self._schematic_label)
+        self._act_add.setText(tr("menu.add_note", hk=hk_new))
+        self._act_edit.setText(tr("menu.edit_selected", hk=hk_edit))
+        self._act_upd_sel.setText(tr("menu.update_selected", hk=hk_upd))
+        self._act_upd_all.setText(tr("menu.update_all", hk=hk_all))
+        self._act_paste.setText(tr("menu.paste_latest"))
+        self._act_notes_dir.setText(tr("menu.open_notes_dir"))
+        self._act_export_notes.setText(tr("menu.export_notes"))
+        self._act_bind.setText(tr("menu.select_sch"))
+        self._act_watch.setText(tr("menu.auto_watch"))
+        self._act_hotkeys.setText(tr("menu.hotkey_settings"))
+        self._act_quit.setText(tr("menu.quit"))
+        retranslate_bg_mode_submenu(self._bg_mode_actions)
+        retranslate_language_submenu(self._lang_actions)
+        retranslate_help_submenu(self._help_submenu, self._act_help_tpl, self._act_help_syn)
+        self.set_language_checked(get_language_pref())
+        tip_kwargs = {
+            "btn.add_tip": {"hk": hk_new},
+            "btn.edit_tip": {"hk": hk_edit},
+            "btn.update_tip": {"hk": hk_upd, "hk_all": hk_all},
+        }
+        for btn, label_key, tip_key in self._quick_buttons:
+            btn.setText(tr(label_key))
+            btn.setToolTip(tr(tip_key, **tip_kwargs.get(tip_key, {})))
+        self._btn_close.setToolTip(tr("editor_bar.close_tip"))
 
     def set_theme(self, theme: str) -> None:
         normalized = "dark" if theme == "dark" else "light"

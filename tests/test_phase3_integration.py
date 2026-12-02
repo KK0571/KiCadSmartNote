@@ -387,16 +387,18 @@ class TestFloatingEditorAndCli:
             assert dock.is_suspended is True
             assert vis_events[-1] is True
             # Default background mode is translucent (半透明浅底), switchable live via menu
+            from i18n import tr
+
             assert editor._run_js("document.getElementById('sn-preview-card').dataset.bg") == "translucent"
-            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == "半透明"
+            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == tr("web.bg_translucent")
 
             editor.set_bg_mode("solid")
             assert editor._run_js("document.getElementById('sn-preview-card').dataset.bg") == "solid"
-            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == "纯白底"
+            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == tr("web.bg_solid")
 
             editor.set_bg_mode("transparent")
             assert editor._run_js("document.getElementById('sn-preview-card').dataset.bg") == "transparent"
-            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == "透明底"
+            assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == tr("web.bg_transparent")
 
             # Clicking integrated top-right ✕ closes editor without committing and restores dock bar
             editor.menu_bar.closeEditorRequested.emit()

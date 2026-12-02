@@ -107,6 +107,23 @@ class RenderedCard:
     render_time_ms: float
 
 
+def _image_has_visible_pixels(image: QImage) -> bool:
+    """Fast check whether a grabbed QImage contains any non-transparent pixels."""
+    if image.isNull() or image.width() <= 0 or image.height() <= 0:
+        return False
+    rgba = (
+        image
+        if image.format() == QImage.Format.Format_RGBA8888
+        else image.convertToFormat(QImage.Format.Format_RGBA8888)
+    )
+    buf = rgba.constBits()
+    mv = memoryview(buf).cast("B")
+    # Fast coarse stride check first (<0.1 ms on normal non-blank cards)
+    if any(mv[3::64]):
+        return True
+    return any(mv[3::4])
+
+
 def _encode_qimage_png_fast(
     image: QImage,
     meta: SmartNoteMeta | None = None,
@@ -230,19 +247,24 @@ class CardRenderer:
         self._run_js("window.SmartNoteApp.setMode('render');")
         self._wait_fonts_ready()
 
-    def _configure_zoom_canvas(self, target_dpr: float, min_css_w: int, min_css_h: int) -> float:
+    def _configure_zoom_canvas(
+        self, target_dpr: float, min_css_w: int, min_css_h: int
+    ) -> tuple[float, bool]:
         """Keep Chromium zoom fixed at `target_dpr / screen_dpr` and ensure canvas fits the card."""
         screen_dpr = max(1.0, float(self._view.devicePixelRatioF()))
         effective_zoom = target_dpr / screen_dpr
+        changed = False
         if self._current_dpr != target_dpr:
             self._view.setZoomFactor(effective_zoom)
             self._current_dpr = target_dpr
+            changed = True
 
         need_w = int(math.ceil(min_css_w * effective_zoom))
         need_h = int(math.ceil(min_css_h * effective_zoom))
         if self._view.width() < need_w or self._view.height() < need_h:
             self._view.resize(max(self._view.width(), need_w), max(self._view.height(), need_h))
-        return effective_zoom
+            changed = True
+        return effective_zoom, changed
 
     def _run_js(self, script: str, timeout_ms: int = 5000) -> Any:
         loop = QEventLoop()
@@ -290,15 +312,26 @@ class CardRenderer:
         QTimer.singleShot(ms, loop.quit)
         loop.exec()
 
-    def _wait_painted(self, timeout_ms: int = 500) -> None:
+    def _trigger_paint_fence(self) -> None:
+        self._run_js(
+            """(() => {
+                window.__snPainted = false;
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    window.__snPainted = true;
+                }));
+            })()"""
+        )
+
+    def _wait_painted(self, timeout_ms: int = 600, settle_ms: int = 18) -> None:
         """Wait for Chromium's 2x requestAnimationFrame paint fence + compositor commit."""
         deadline = time.perf_counter() + (timeout_ms / 1000.0)
         while time.perf_counter() < deadline:
             if self._run_js("window.__snPainted === true"):
                 break
             self._wait_ms(4)
-        # Allow one compositor swap to commit the painted Chromium texture to Qt
-        self._wait_ms(12)
+        # Allow compositor swap to commit the painted Chromium texture to Qt
+        self._wait_ms(settle_ms)
+        self._app.processEvents()
 
     def verify_offline_assets(self) -> dict[str, Any]:
         """Verify Marked, KaTeX, and CodeMirror 6 loaded cleanly from local disk."""
@@ -360,7 +393,8 @@ class CardRenderer:
     ) -> RenderedCard:
         t0 = time.perf_counter()
         scale_dpr = float(dpr if dpr is not None else self._default_dpr)
-        effective_zoom = self._configure_zoom_canvas(
+        expect_content = bool(markdown.strip())
+        effective_zoom, _ = self._configure_zoom_canvas(
             scale_dpr, min_css_w=max_width_px + 40, min_css_h=1200
         )
 
@@ -374,53 +408,54 @@ class CardRenderer:
             "errorBadge": error_badge,
             "maxWidthPx": max_width_px,
         }
+        render_script = f"""(() => {{
+            const d = window.SmartNoteApp.renderCard({json.dumps(payload)});
+            window.__snPainted = false;
+            requestAnimationFrame(() => requestAnimationFrame(() => {{
+                window.__snPainted = true;
+            }}));
+            return d;
+        }})()"""
 
-        stage_dims = self._run_js_json(
-            f"""(() => {{
-                const d = window.SmartNoteApp.renderCard({json.dumps(payload)});
-                window.__snPainted = false;
-                requestAnimationFrame(() => requestAnimationFrame(() => {{
-                    window.__snPainted = true;
-                }}));
-                return d;
-            }})()"""
-        )
+        def _dims_valid(dims: Any) -> bool:
+            if not isinstance(dims, dict):
+                return False
+            if dims.get("width", 0) <= 10 or dims.get("height", 0) <= 10:
+                return False
+            if expect_content and not dims.get("hasContent", True):
+                return False
+            return True
 
-        # Retry DOM measurement if the first marshalled reply was empty (never silently crop!)
-        for _ in range(3):
-            if isinstance(stage_dims, dict) and stage_dims.get("width", 0) > 10 and stage_dims.get("height", 0) > 10:
+        stage_dims = self._run_js_json(render_script)
+
+        # Retry renderCard() if the first call timed out or DOM body was empty
+        for _ in range(2):
+            if _dims_valid(stage_dims):
                 break
-            self._wait_ms(15)
-            stage_dims = self._run_js_json("window.SmartNoteApp.measureCard()")
+            self._wait_ms(20)
+            stage_dims = self._run_js_json(render_script)
 
         # Last-resort recovery if Chromium's offscreen process was throttled or recycled
-        if not isinstance(stage_dims, dict) or stage_dims.get("width", 0) <= 0:
+        if not _dims_valid(stage_dims):
             self._load_page()
             self._current_dpr = None
-            effective_zoom = self._configure_zoom_canvas(
+            effective_zoom, _ = self._configure_zoom_canvas(
                 scale_dpr, min_css_w=max_width_px + 40, min_css_h=1200
             )
-            stage_dims = self._run_js_json(
-                f"""(() => {{
-                    const d = window.SmartNoteApp.renderCard({json.dumps(payload)});
-                    window.__snPainted = false;
-                    requestAnimationFrame(() => requestAnimationFrame(() => {{
-                        window.__snPainted = true;
-                    }}));
-                    return d;
-                }})()"""
-            )
+            stage_dims = self._run_js_json(render_script)
 
-        if not isinstance(stage_dims, dict) or stage_dims.get("width", 0) <= 0:
+        if not _dims_valid(stage_dims):
             raise RuntimeError("CardRenderer failed to measure rendered DOM card bounds")
 
         css_w = max(1, int(math.ceil(float(stage_dims["width"]))))
         css_h = max(1, int(math.ceil(float(stage_dims["height"]))))
 
         # Expand canvas only if a very tall card exceeds current offscreen buffer height
-        effective_zoom = self._configure_zoom_canvas(
+        effective_zoom, resized = self._configure_zoom_canvas(
             scale_dpr, min_css_w=css_w + 16, min_css_h=css_h + 16
         )
+        if resized:
+            self._trigger_paint_fence()
         self._wait_painted()
 
         logical_w = max(1, int(math.ceil(css_w * effective_zoom)))
@@ -428,10 +463,35 @@ class CardRenderer:
         target_w = max(1, int(round(css_w * scale_dpr)))
         target_h = max(1, int(round(css_h * scale_dpr)))
 
-        pixmap = self._view.grab(QRect(0, 0, logical_w, logical_h))
-        image: QImage = pixmap.toImage()
-        if image.width() > target_w or image.height() > target_h:
-            image = image.copy(0, 0, min(target_w, image.width()), min(target_h, image.height()))
+        def _grab_card() -> QImage:
+            pix = self._view.grab(QRect(0, 0, logical_w, logical_h))
+            img: QImage = pix.toImage()
+            if img.width() > target_w or img.height() > target_h:
+                img = img.copy(0, 0, min(target_w, img.width()), min(target_h, img.height()))
+            return img
+
+        image = _grab_card()
+
+        # Guard against Chromium offscreen compositor returning an all-transparent frame
+        if expect_content and not _image_has_visible_pixels(image):
+            for retry_ms in (25, 50, 90, 150):
+                self._view.update()
+                self._trigger_paint_fence()
+                self._wait_painted(timeout_ms=600, settle_ms=retry_ms)
+                image = _grab_card()
+                if _image_has_visible_pixels(image):
+                    break
+
+        if expect_content and not _image_has_visible_pixels(image):
+            # Full offscreen page reload recovery if Chromium backing store was lost
+            self._load_page()
+            self._current_dpr = None
+            effective_zoom, _ = self._configure_zoom_canvas(
+                scale_dpr, min_css_w=css_w + 16, min_css_h=css_h + 16
+            )
+            self._run_js_json(render_script)
+            self._wait_painted(timeout_ms=800, settle_ms=60)
+            image = _grab_card()
 
         png_bytes = _encode_qimage_png_fast(image, meta=meta)
 
