@@ -2,6 +2,8 @@
 
 [English](README.md) | **简体中文**
 
+![License: MIT](https://img.shields.io/badge/License-MIT-green) ![KiCad 9/10](https://img.shields.io/badge/KiCad-9%20%2F%2010-1e3a8a) ![Co-created by Human HW Engineer + Gemini 4 Neon](https://img.shields.io/badge/Co--created%20by-Human%20HW%20Engineer%20%2B%20Gemini%204%20Neon-6366f1)
+
 面向 **KiCad 9 / 10** 的参数化工程计算与富文本图注插件系统。  
 在原理图中直接编写 **Markdown + GFM 工程表格 + LaTeX 公式（KaTeX 离线渲染）+ 带物理量纲的元件参数实时计算**，将渲染结果与源码无损内嵌在 **4x（384 DPI）PNG 的 `tEXt` 元数据块**中——**零外部强制依赖、100% 离线运行、原生兼容 KiCad 保存 / 撤销 / Git 版本管理与 ERC 检查**。
 
@@ -209,6 +211,12 @@ KiCadSmartNote/
 
 - **源码运行日志**：项目根目录下的 `smartnote_runtime.log`
 - **独立版运行日志**：`%USERPROFILE%\.kicad_smartnote.log`
+
+---
+
+## 开发说明
+
+本项目由人类硬件工程师提供概念设计、工程需求与实测验证 — **Co-created by Human HW Engineer + Gemini 4 Neon**。
 
 ---
 

@@ -2,6 +2,8 @@
 
 **English** | [简体中文](README-CN.md)
 
+![License: MIT](https://img.shields.io/badge/License-MIT-green) ![KiCad 9/10](https://img.shields.io/badge/KiCad-9%20%2F%2010-1e3a8a) ![Co-created by Human HW Engineer + Gemini 4 Neon](https://img.shields.io/badge/Co--created%20by-Human%20HW%20Engineer%20%2B%20Gemini%204%20Neon-6366f1)
+
 A parametric engineering calculation and rich-text annotation plugin system for **KiCad 9 / 10**.  
 Write **Markdown, GFM engineering tables, LaTeX math (offline KaTeX), and live dimensional component calculations** directly inside your schematics. Both the rendered **4x (384 DPI) PNG** and its editable source metadata are stored losslessly inside the PNG `tEXt` chunk—**zero mandatory sidecar files, 100% offline, and natively compatible with KiCad save/undo, Git version control, and ERC**.
 
@@ -209,6 +211,12 @@ KiCadSmartNote/
 
 - **Source mode log**: `smartnote_runtime.log` in the repository root
 - **Standalone build log**: `%USERPROFILE%\.kicad_smartnote.log`
+
+---
+
+## Development Note
+
+Concept design, hardware engineering workflows, and real-world KiCad validation by a human hardware engineer — **Co-created by Human HW Engineer + Gemini 4 Neon**.
 
 ---
 
