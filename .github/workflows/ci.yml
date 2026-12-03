@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --all-extras --all-groups
+
+      - name: Run core unit & integration tests
+        run: >
+          uv run pytest
+          tests/test_evaluator.py
+          tests/test_sexpr_roundtrip.py
+          tests/test_markdown_sync.py
+          tests/test_i18n.py
+          tests/test_hotkeys.py
+          tests/test_help_and_export.py

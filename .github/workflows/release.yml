@@ -1,0 +1,63 @@
+name: Build & Release Windows PCM
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --all-extras --all-groups
+
+      - name: Run unit tests before packaging
+        run: >
+          uv run pytest
+          tests/test_evaluator.py
+          tests/test_sexpr_roundtrip.py
+          tests/test_markdown_sync.py
+          tests/test_i18n.py
+          tests/test_hotkeys.py
+          tests/test_help_and_export.py
+
+      - name: Build pruned standalone Windows 64-bit PCM package
+        run: uv run python kicad_plugin/build_standalone_pcm.py --clean
+
+      - name: Smoke-test frozen executable
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "dist/KiCadSmartNote/KiCadSmartNote.exe").Path
+          $sch = (Resolve-Path "tests/rectifier/rectifier.kicad_sch").Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--export-notes", $sch -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Smoke test failed with exit code $($p.ExitCode)" }
+          $outMd = "tests/rectifier/rectifier_DesignNotes.md"
+          if (-not (Test-Path $outMd)) { throw "Expected exported markdown not found: $outMd" }
+          Remove-Item -Force $outMd
+
+      - name: Upload PCM ZIP workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kicad-smartnote-win64-pcm
+          path: dist/kicad-smartnote-*-win64-pcm.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/kicad-smartnote-*-win64-pcm.zip
+          generate_release_notes: true

@@ -165,6 +165,83 @@ def build_pyinstaller_onedir(
     return bundle_dir
 
 
+_KEEP_WEBENGINE_LOCALES = frozenset({"en-us.pak", "zh-cn.pak"})
+_REMOVE_RESOURCE_FILES = frozenset(
+    {
+        "qtwebengine_devtools_resources.pak",
+        "qtwebengine_devtools_resources.debug.pak",
+        "qtwebengine_resources.debug.pak",
+    }
+)
+
+
+def prune_standalone_bundle(bundle_dir: Path) -> tuple[int, int]:
+    """Strip unused PySide6/Chromium debug packs, extra locales, and QML trees.
+
+    Saves ~45-55 MB compressed (~170+ MB uncompressed) and ~2,800 tiny files without
+    affecting QtWidgets + QtWebEngineView rendering or zh_CN / en_US localization.
+    Returns `(removed_file_count, freed_bytes)`.
+    """
+    pyside_dir = bundle_dir / "_internal" / "PySide6"
+    if not pyside_dir.is_dir():
+        return 0, 0
+
+    removed_files = 0
+    freed_bytes = 0
+
+    def _rm_file(p: Path) -> None:
+        nonlocal removed_files, freed_bytes
+        if p.is_file():
+            try:
+                sz = p.stat().st_size
+                p.unlink()
+                removed_files += 1
+                freed_bytes += sz
+            except OSError:
+                pass
+
+    # 1. Strip Chromium DevTools & *.debug.pak resources (~27 MB compressed / ~85 MB raw)
+    res_dir = pyside_dir / "resources"
+    if res_dir.is_dir():
+        for item in list(res_dir.iterdir()):
+            name_lower = item.name.lower()
+            if name_lower in _REMOVE_RESOURCE_FILES or name_lower.endswith(".debug.pak"):
+                _rm_file(item)
+
+    # 2. Strip unused Qt / Chromium translation packs, keeping only zh_CN & en_US (~13 MB compressed)
+    trans_dir = pyside_dir / "translations"
+    if trans_dir.is_dir():
+        locales_dir = trans_dir / "qtwebengine_locales"
+        if locales_dir.is_dir():
+            for item in list(locales_dir.iterdir()):
+                if item.is_file() and item.name.lower() not in _KEEP_WEBENGINE_LOCALES:
+                    _rm_file(item)
+        for item in list(trans_dir.iterdir()):
+            if item.is_file() and item.suffix.lower() == ".qm":
+                low = item.name.lower()
+                if not ("_en" in low or "_zh_cn" in low):
+                    _rm_file(item)
+
+    # 3. Strip unused QML directory tree (~2,620 files / ~7 MB compressed; app is pure QtWidgets)
+    qml_dir = pyside_dir / "qml"
+    if qml_dir.is_dir():
+        for item in qml_dir.rglob("*"):
+            if item.is_file():
+                try:
+                    freed_bytes += item.stat().st_size
+                    removed_files += 1
+                except OSError:
+                    pass
+        shutil.rmtree(qml_dir, ignore_errors=True)
+
+    print(
+        f"[PRUNE] Removed {removed_files} unused PySide6 files "
+        f"(freed {freed_bytes / (1024 * 1024):.1f} MB raw)",
+        flush=True,
+    )
+    return removed_files, freed_bytes
+
+
 def pack_standalone_pcm_zip(
     *,
     bundle_dir: Path,
@@ -238,6 +315,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Use fast ZIP compression (level=1) for rapid local test builds",
     )
     parser.add_argument(
+        "--no-prune",
+        action="store_true",
+        help="Skip pruning unused PySide6 DevTools/locales/QML resources",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -256,6 +338,9 @@ def main(argv: list[str] | None = None) -> int:
         bundle_dir = build_pyinstaller_onedir(
             dist_dir=dist_dir, work_dir=work_dir, clean=args.clean
         )
+
+    if not args.no_prune:
+        prune_standalone_bundle(bundle_dir)
 
     pack_standalone_pcm_zip(
         bundle_dir=bundle_dir,
