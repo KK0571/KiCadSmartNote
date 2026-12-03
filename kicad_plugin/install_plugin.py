@@ -54,7 +54,7 @@ def install_kicad_plugin(
     bat_content = (
         "@echo off\r\n"
         "REM Silent launcher for KiCad SmartNote Plugin Companion (Docked Menu + Tray + Hotkeys)\r\n"
-        f'start "" "{pyw_exe}" "{main_py}" %*\r\n'
+        'start "" "%~dp0.venv\\Scripts\\pythonw.exe" "%~dp0src\\main.py" %*\r\n'
     )
 
     if not dry_run:
