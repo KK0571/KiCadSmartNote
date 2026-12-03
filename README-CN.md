@@ -47,16 +47,29 @@
 
 ## 快速开始
 
-### 方式一：直接使用 Windows 独立安装包（推荐普通用户）
+### 方式一：直接使用独立 PCM 安装包（Windows & Linux，推荐普通用户）
 
-无需安装 Python、uv 或联网，直接下载 / 构建 `kicad-smartnote-<version>-win64-pcm.zip`，在 KiCad 9 主界面打开 **扩展内容管理器（Plugin and Content Manager）→ 从文件安装...** 即可完成安装。
+无需安装 Python、uv 或联网，从 [Releases](https://github.com/KK0571/KiCadSmartNote/releases) 下载对应平台的 `kicad-smartnote-<version>-win64-pcm.zip`（Windows 64 位）或 `kicad-smartnote-<version>-linux64-pcm.zip`（Linux x86_64），在 KiCad 9 主界面打开 **扩展内容管理器（Plugin and Content Manager）→ 从文件安装...** 即可完成安装。
+
+> **Linux 说明**：Linux（X11 / Wayland）下顶部菜单条以可拖动置顶悬浮条形式显示；点击「完成渲染」后卡片会自动复制到系统剪贴板，切回 KiCad 原理图按 `Ctrl+V` 即可放置，`Ctrl+S` 后台自动重算完整支持。
 
 详细图文步骤与快捷键说明见 [INSTALL.md](INSTALL.md)。
 
-### 方式二：源码运行（开发者）
+### 方式二：通过 `pip` 安装（Windows / Linux / macOS）
+
+```bash
+pip install kicad-smartnote
+# 或直接从 Release wheel / GitHub 安装：
+pip install git+https://github.com/KK0571/KiCadSmartNote.git
+
+# 启动伴侣进程
+kicad-smartnote
+```
+
+### 方式三：源码运行（开发者）
 
 #### 1. 环境要求
-- **操作系统**：Windows 10 / 11（64 位）
+- **操作系统**：Windows 10 / 11（64 位）或 Linux（x86_64）
 - **KiCad**：KiCad 9.0 及以上（兼容中/英文界面）
 - **Python**：Python 3.11+（推荐使用 [uv](https://docs.astral.sh/uv/) 管理依赖）
 

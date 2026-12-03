@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import zipfile
@@ -80,13 +82,25 @@ _EXCLUDED_MODULES = [
 ]
 
 
+def _platform_tag() -> str:
+    if sys.platform == "win32":
+        return "win64"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux64"
+
+
+def _exe_filename() -> str:
+    return "KiCadSmartNote.exe" if sys.platform == "win32" else "KiCadSmartNote"
+
+
 def build_pyinstaller_onedir(
     *,
     dist_dir: Path,
     work_dir: Path,
     clean: bool = False,
 ) -> Path:
-    """Build `dist_dir/KiCadSmartNote/KiCadSmartNote.exe` using PyInstaller --onedir.
+    """Build `dist_dir/KiCadSmartNote/KiCadSmartNote[.exe]` using PyInstaller --onedir.
 
     Incremental by default (reuses `work_dir` TOC/hook cache for much faster rebuilds);
     pass `clean=True` after upgrading PySide6 or changing heavy dependencies.
@@ -109,6 +123,25 @@ def build_pyinstaller_onedir(
         ]
         print("[BUILD] Running incremental PyInstaller using cached spec...", flush=True)
     else:
+        data_sep = os.pathsep
+        hidden_imports = [
+            "PySide6.QtWebChannel",
+            "PySide6.QtWebEngineWidgets",
+            "PySide6.QtWebEngineCore",
+        ]
+        if sys.platform == "win32":
+            hidden_imports.extend(
+                [
+                    "win32gui",
+                    "win32process",
+                    "win32clipboard",
+                    "win32con",
+                    "watchdog.observers.read_directory_changes",
+                ]
+            )
+        elif sys.platform.startswith("linux"):
+            hidden_imports.append("watchdog.observers.inotify")
+
         cmd = [
             sys.executable,
             "-m",
@@ -129,37 +162,22 @@ def build_pyinstaller_onedir(
             str(SRC_DIR),
             # Bundle 100% offline frontend assets (HTML, CSS, JS, Marked, KaTeX + 20 woff2 fonts, CodeMirror 6)
             "--add-data",
-            f"{SRC_DIR / 'ui' / 'web_assets'};ui/web_assets",
+            f"{SRC_DIR / 'ui' / 'web_assets'}{data_sep}ui/web_assets",
             # Bundle Pint unit definition registries (default_en.txt, constants_en.txt, etc.)
             "--collect-data",
             "pint",
-            # Hidden imports needed by QtWebChannel, pywin32, and watchdog on Windows
-            "--hidden-import",
-            "PySide6.QtWebChannel",
-            "--hidden-import",
-            "PySide6.QtWebEngineWidgets",
-            "--hidden-import",
-            "PySide6.QtWebEngineCore",
-            "--hidden-import",
-            "win32gui",
-            "--hidden-import",
-            "win32process",
-            "--hidden-import",
-            "win32clipboard",
-            "--hidden-import",
-            "win32con",
-            "--hidden-import",
-            "watchdog.observers.read_directory_changes",
         ]
+        for hi in hidden_imports:
+            cmd.extend(["--hidden-import", hi])
         for mod in _EXCLUDED_MODULES:
             cmd.extend(["--exclude-module", mod])
         cmd.append(str(SRC_DIR / "main.py"))
-        print("[BUILD] Running full PyInstaller --onedir...", flush=True)
+        print(f"[BUILD] Running full PyInstaller --onedir ({_platform_tag()})...", flush=True)
 
     subprocess.run(cmd, check=True, cwd=str(REPO_ROOT))
 
     bundle_dir = dist_dir / "KiCadSmartNote"
-    exe_path = bundle_dir / "KiCadSmartNote.exe"
+    exe_path = bundle_dir / _exe_filename()
     if not exe_path.is_file():
         raise RuntimeError(f"Expected PyInstaller executable not found: {exe_path}")
     return bundle_dir
@@ -252,7 +270,9 @@ def pack_standalone_pcm_zip(
     meta = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
     version = meta["versions"][0]["version"]
 
-    out_zip = output_zip or (REPO_ROOT / "dist" / f"kicad-smartnote-{version}-win64-pcm.zip")
+    out_zip = output_zip or (
+        REPO_ROOT / "dist" / f"kicad-smartnote-{version}-{_platform_tag()}-pcm.zip"
+    )
     out_zip.parent.mkdir(parents=True, exist_ok=True)
 
     icon_64 = _render_icon_png(64)
@@ -280,7 +300,17 @@ def pack_standalone_pcm_zip(
         for item in sorted(bundle_dir.rglob("*")):
             if item.is_file():
                 rel = item.relative_to(bundle_dir).as_posix()
-                zf.write(item, arcname=f"plugins/bin/{rel}")
+                arcname = f"plugins/bin/{rel}"
+                if sys.platform != "win32":
+                    zinfo = zipfile.ZipInfo.from_file(item, arcname=arcname)
+                    zinfo.compress_type = zipfile.ZIP_DEFLATED
+                    mode = item.stat().st_mode
+                    if item.name in ("KiCadSmartNote", "QtWebEngineProcess"):
+                        mode |= stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+                    zinfo.external_attr = (mode & 0xFFFF) << 16
+                    zf.writestr(zinfo, item.read_bytes(), compresslevel=compresslevel)
+                else:
+                    zf.write(item, arcname=arcname)
                 file_count += 1
 
     # Also place a human-readable Chinese installation guide right beside the zip
@@ -332,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.skip_pyinstaller:
         bundle_dir = dist_dir / "KiCadSmartNote"
-        if not (bundle_dir / "KiCadSmartNote.exe").is_file():
+        if not (bundle_dir / _exe_filename()).is_file():
             raise SystemExit(f"Existing bundle not found: {bundle_dir}")
     else:
         bundle_dir = build_pyinstaller_onedir(

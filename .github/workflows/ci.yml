@@ -7,11 +7,27 @@ on:
     branches: [main]
 
 jobs:
-  test-windows:
-    runs-on: windows-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install Linux Qt/WebEngine system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 libnss3 \
+            libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libgbm1 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libpango-1.0-0 libcairo2 libfontconfig1
 
       - name: Set up uv & Python 3.12
         uses: astral-sh/setup-uv@v5
@@ -23,6 +39,8 @@ jobs:
         run: uv sync --all-extras --all-groups
 
       - name: Run core unit & integration tests
+        env:
+          QT_QPA_PLATFORM: ${{ runner.os == 'Linux' && 'offscreen' || '' }}
         run: >
           uv run pytest
           tests/test_evaluator.py
@@ -31,3 +49,7 @@ jobs:
           tests/test_i18n.py
           tests/test_hotkeys.py
           tests/test_help_and_export.py
+
+      - name: Verify PyPI wheel & sdist build
+        if: runner.os == 'Linux'
+        run: uv build

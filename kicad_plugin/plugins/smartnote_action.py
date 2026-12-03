@@ -10,6 +10,8 @@ from __future__ import annotations
 import ctypes
 import json
 import locale
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -43,15 +45,27 @@ def _load_runtime_config() -> dict[str, str]:
 
 def launch_smartnote_companion(schematic_path: Path | None = None) -> subprocess.Popen | None:
     plugin_dir = Path(__file__).parent
-    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    popen_kwargs: dict[str, object] = {}
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
 
     # 1. Prefer self-contained standalone executable bundled inside the PCM package (portable!)
-    bundled_exe = plugin_dir / "bin" / "KiCadSmartNote.exe"
+    exe_name = "KiCadSmartNote.exe" if sys.platform == "win32" else "KiCadSmartNote"
+    bundled_exe = plugin_dir / "bin" / exe_name
     if bundled_exe.is_file():
+        if sys.platform != "win32":
+            try:
+                mode = bundled_exe.stat().st_mode
+                if not (mode & stat.S_IXUSR):
+                    os.chmod(bundled_exe, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            except OSError:
+                pass
         cmd = [str(bundled_exe)]
         if schematic_path is not None and schematic_path.is_file():
             cmd.extend(["--sch", str(schematic_path)])
-        return subprocess.Popen(cmd, cwd=str(bundled_exe.parent), creationflags=creation_flags)
+        return subprocess.Popen(cmd, cwd=str(bundled_exe.parent), **popen_kwargs)  # type: ignore[arg-type]
 
     # 2. Fallback to dev-mode runtime JSON pointing to local venv pythonw + src/main.py
     cfg = _load_runtime_config()
@@ -64,7 +78,7 @@ def launch_smartnote_companion(schematic_path: Path | None = None) -> subprocess
     if schematic_path is not None and schematic_path.is_file():
         cmd.extend(["--sch", str(schematic_path)])
 
-    return subprocess.Popen(cmd, creationflags=creation_flags)
+    return subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
 
 
 if pcbnew is not None:  # pragma: no cover - runs inside KiCad 9 process

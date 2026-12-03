@@ -13,12 +13,13 @@ Features:
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 from typing import Callable
 
 from PySide6.QtCore import QPoint, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QMouseEvent
+from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QMouseEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QWidget
 
 from hotkeys import format_hotkey_suffix
@@ -552,6 +553,21 @@ class DockedKiCadMenuBar(QWidget):
         if not self._enabled or self._suspended:
             if self.isVisible():
                 self.hide()
+            return
+
+        # On Linux / macOS (where cross-process window tracking is restricted by Wayland/OS),
+        # keep the bar visible as a draggable always-on-top floating pill on the primary screen.
+        if sys.platform != "win32":
+            self.adjustSize()
+            if not self.isVisible():
+                screen = QGuiApplication.primaryScreen()
+                if screen is not None:
+                    avail = screen.availableGeometry()
+                    x = max(avail.left() + 8, avail.right() - self.width() - 24)
+                    y = max(avail.top() + 8, avail.top() + 48)
+                    if self.pos().isNull():
+                        self.move(x, y)
+                self.show()
             return
 
         win = get_foreground_kicad_window()

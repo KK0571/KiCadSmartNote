@@ -1,4 +1,4 @@
-name: Build & Release Windows PCM
+name: Build & Release (Windows + Linux + PyPI)
 
 on:
   push:
@@ -8,9 +8,10 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
-  build-and-release:
+  build-windows:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -25,7 +26,7 @@ jobs:
       - name: Sync dependencies
         run: uv sync --all-extras --all-groups
 
-      - name: Run unit tests before packaging
+      - name: Run unit tests
         run: >
           uv run pytest
           tests/test_evaluator.py
@@ -38,7 +39,7 @@ jobs:
       - name: Build pruned standalone Windows 64-bit PCM package
         run: uv run python kicad_plugin/build_standalone_pcm.py --clean
 
-      - name: Smoke-test frozen executable
+      - name: Smoke-test Windows executable
         shell: pwsh
         run: |
           $exe = (Resolve-Path "dist/KiCadSmartNote/KiCadSmartNote.exe").Path
@@ -49,15 +50,119 @@ jobs:
           if (-not (Test-Path $outMd)) { throw "Expected exported markdown not found: $outMd" }
           Remove-Item -Force $outMd
 
-      - name: Upload PCM ZIP workflow artifact
+      - name: Upload Windows PCM ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kicad-smartnote-win64-pcm
+          name: pcm-win64
           path: dist/kicad-smartnote-*-win64-pcm.zip
 
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Qt/WebEngine system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 libnss3 \
+            libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libgbm1 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libpango-1.0-0 libcairo2 libfontconfig1
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --all-extras --all-groups
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: >
+          uv run pytest
+          tests/test_evaluator.py
+          tests/test_sexpr_roundtrip.py
+          tests/test_markdown_sync.py
+          tests/test_i18n.py
+          tests/test_hotkeys.py
+          tests/test_help_and_export.py
+
+      - name: Build pruned standalone Linux 64-bit PCM package
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run python kicad_plugin/build_standalone_pcm.py --clean
+
+      - name: Smoke-test Linux executable
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          chmod +x dist/KiCadSmartNote/KiCadSmartNote
+          ./dist/KiCadSmartNote/KiCadSmartNote --export-notes tests/rectifier/rectifier.kicad_sch
+          test -f tests/rectifier/rectifier_DesignNotes.md
+          rm -f tests/rectifier/rectifier_DesignNotes.md
+
+      - name: Upload Linux PCM ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pcm-linux64
+          path: dist/kicad-smartnote-*-linux64-pcm.zip
+
+  build-pypi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Build Python wheel & sdist
+        run: uv build
+
+      - name: Upload PyPI dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist/*.whl
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-linux, build-pypi]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/kicad-smartnote-*-win64-pcm.zip
+          files: release-assets/*
           generate_release_notes: true
+
+  publish-pypi:
+    if: startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_PYPI_PUBLISH == 'true'
+    needs: [build-pypi, publish-release]
+    runs-on: ubuntu-latest
+    environment: pypi
+    steps:
+      - name: Download PyPI wheel & sdist
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist
+
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1

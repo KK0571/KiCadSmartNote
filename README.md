@@ -47,16 +47,29 @@ Write **Markdown, GFM engineering tables, LaTeX math (offline KaTeX), and live d
 
 ## Quick Start
 
-### Option 1: Standalone Windows Installer (Recommended for End Users)
+### Option 1: Standalone PCM Installer (Windows & Linux, Recommended)
 
-No Python, `uv`, or internet connection required. Download or build `kicad-smartnote-<version>-win64-pcm.zip`, open **KiCad 9 → Plugin and Content Manager → Install from File...**, and select the zip archive.
+No Python, `uv`, or internet connection required. Download `kicad-smartnote-<version>-win64-pcm.zip` (Windows 10/11 x64) or `kicad-smartnote-<version>-linux64-pcm.zip` (Linux x86_64) from [Releases](https://github.com/KK0571/KiCadSmartNote/releases), open **KiCad 9 → Plugin and Content Manager → Install from File...**, and select the zip archive.
+
+> **Linux note**: On Linux (X11 / Wayland), SmartNote runs with a draggable floating toolbar; after clicking **Finish Render**, the rendered card is copied to the clipboard—press `Ctrl+V` in KiCad Schematic Editor to place it, and `Ctrl+S` auto-recalculation works automatically.
 
 See [INSTALL.md](INSTALL.md) for step-by-step installation and usage instructions (Chinese).
 
-### Option 2: Run from Source (Developers)
+### Option 2: Install via `pip` / `uv` (Windows / Linux / macOS)
+
+```bash
+pip install kicad-smartnote
+# or install directly from a release wheel / GitHub:
+pip install git+https://github.com/KK0571/KiCadSmartNote.git
+
+# Launch SmartNote Companion
+kicad-smartnote
+```
+
+### Option 3: Run from Source (Developers)
 
 #### 1. Requirements
-- **OS**: Windows 10 / 11 (64-bit)
+- **OS**: Windows 10 / 11 (64-bit) or Linux (x86_64)
 - **KiCad**: KiCad 9.0 or later (Chinese & English UI supported)
 - **Python**: Python 3.11+ (managed with [uv](https://docs.astral.sh/uv/))
 

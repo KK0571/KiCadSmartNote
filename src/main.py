@@ -64,8 +64,8 @@ def _setup_logging() -> logging.Logger:
 
 LOG = _setup_logging()
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt, Signal  # noqa: E402
-from PySide6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QPainter, QPixmap  # noqa: E402
+from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, QUrl, Qt, Signal  # noqa: E402
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QIcon, QPainter, QPixmap  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -75,7 +75,11 @@ from PySide6.QtWidgets import (  # noqa: E402
     QSystemTrayIcon,
 )
 
-from kicad_bridge.clipboard_bridge import WindowsClipboardBridge  # noqa: E402
+from kicad_bridge.clipboard_bridge import (  # noqa: E402
+    WindowsClipboardBridge,
+    _set_clipboard_text_sync,
+    format_smartnote_for_clipboard,
+)
 from kicad_bridge.coord_mapper import (  # noqa: E402
     ViewportTransform,
     bring_kicad_schematic_to_front,
@@ -182,6 +186,17 @@ DEFAULT_NEW_CARD_TEMPLATE = r"""### 设计参数校验
 | :--- | ---: | :---: | :--- |
 | `R1` | {{ R1 }} | {{ R1.pkg }} | 示例行 |
 """
+
+
+def _open_local_path(path: Path) -> bool:
+    """Open a local file or directory in the OS default handler (Windows/Linux/macOS)."""
+    if sys.platform == "win32":
+        try:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+            return True
+        except OSError:
+            return False
+    return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))))
 
 
 def _create_tray_icon() -> QIcon:
@@ -640,11 +655,8 @@ class SmartNoteCompanion(QObject):
                         filename=res.output_path.name,
                     ),
                 )
-            if sys.platform == "win32":
-                try:
-                    os.startfile(str(res.output_path))  # type: ignore[attr-defined]
-                except OSError:
-                    os.startfile(str(res.project_root))  # type: ignore[attr-defined]
+            if not _open_local_path(res.output_path):
+                _open_local_path(res.project_root)
         except Exception as exc:
             LOG.error("Failed to export project notes:\n%s", traceback.format_exc())
             self._notify(tr("notify.export_fail_title"), str(exc))
@@ -1044,8 +1056,7 @@ class SmartNoteCompanion(QObject):
         notes_dir.mkdir(parents=True, exist_ok=True)
         self._export_project_markdowns_quietly()
         try:
-            if sys.platform == "win32":
-                os.startfile(str(notes_dir))  # type: ignore[attr-defined]
+            _open_local_path(notes_dir)
             LOG.info("Opened smartnotes directory: %s", notes_dir)
         except OSError as exc:
             self._notify(tr("notify.open_dir_error_title"), f"{notes_dir}\n{exc}")
@@ -1294,15 +1305,27 @@ class SmartNoteCompanion(QObject):
         )
 
     def paste_latest_note(self) -> None:
-        """Menu「📋 粘贴最新卡片到画布」: copy latest rendered SmartNote to Win32 clipboard and send Ctrl+V."""
+        """Menu「📋 粘贴最新卡片到画布」: copy latest rendered SmartNote to clipboard and (on Win32) send Ctrl+V."""
         if self._last_rendered_paste is None:
             self._notify(tr("notify.no_paste_title"), tr("notify.no_paste_msg"))
+            return
+        data = self._last_rendered_paste
+        if sys.platform != "win32":
+            sexpr = format_smartnote_for_clipboard(
+                note_uuid=str(data["note_uuid"]),
+                x=float(data["x"]),
+                y=float(data["y"]),
+                scale=float(data["scale"]),
+                png_bytes=bytes(data["png_bytes"]),  # type: ignore[arg-type]
+                wrap_kicad_sch=False,
+            )
+            _set_clipboard_text_sync(sexpr)
+            self._notify(tr("notify.copied_paste_title"), tr("notify.copied_paste_msg"))
             return
         hwnd = self._active_kicad_hwnd()
         if not hwnd:
             self._notify(tr("notify.no_kicad_paste_title"), tr("notify.no_kicad_paste_msg"))
             return
-        data = self._last_rendered_paste
         ok = self._clipboard_bridge.paste_smartnote_into_kicad(
             hwnd,
             note_uuid=str(data["note_uuid"]),
@@ -1580,6 +1603,18 @@ class SmartNoteCompanion(QObject):
                     )
                     return
 
+            # On Linux/macOS, also place the KiCad `(image ...)` S-expr onto clipboard for easy Ctrl+V
+            if sys.platform != "win32":
+                sexpr = format_smartnote_for_clipboard(
+                    note_uuid=meta.note_id,
+                    x=payload.x_mm,
+                    y=payload.y_mm,
+                    scale=card.kicad_scale,
+                    png_bytes=card.png_bytes,
+                    wrap_kicad_sch=False,
+                )
+                _set_clipboard_text_sync(sexpr)
+
             # Direct lossless `.kicad_sch` writeback fallback (when KiCad window wasn't active)
             doc.upsert_smartnote(
                 note_id=meta.note_id,
@@ -1791,6 +1826,10 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(0.15)
         else:
             LOG.warning("Singleton mutex still held after retries; exiting duplicate launch")
+            return 0
+    else:
+        if _send_wake_to_running_instance(args.sch):
+            LOG.info("Woke existing SmartNote Companion instance via IPC (sch=%s)", args.sch)
             return 0
 
     LOG.info("SmartNote Companion starting (pid=%d, sch=%s)", os.getpid(), args.sch)

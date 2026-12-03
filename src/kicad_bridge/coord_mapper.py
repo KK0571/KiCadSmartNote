@@ -284,11 +284,20 @@ def resolve_schematic_from_kicad_title(
 
     # 2. Look up recent KiCad 9/10 schematic & project paths across eeschema.json, kicad.json, kicad_common.json
     if kicad_config_dirs is None:
-        appdata = os.environ.get("APPDATA", "")
         dirs: list[Path] = []
-        if appdata:
+        if sys.platform == "win32":
+            appdata = os.environ.get("APPDATA", "")
+            if appdata:
+                for ver in ("9.0", "10.0", "8.0"):
+                    dirs.append(Path(appdata) / "kicad" / ver)
+        elif sys.platform == "darwin":
+            base = Path.home() / "Library" / "Preferences" / "kicad"
             for ver in ("9.0", "10.0", "8.0"):
-                dirs.append(Path(appdata) / "kicad" / ver)
+                dirs.append(base / ver)
+        else:
+            xdg = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
+            for ver in ("9.0", "10.0", "8.0"):
+                dirs.append(xdg / "kicad" / ver)
     else:
         dirs = list(kicad_config_dirs)
 
