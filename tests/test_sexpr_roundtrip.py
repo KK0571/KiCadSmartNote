@@ -371,10 +371,13 @@ class TestSExprParser:
         )
         doc.save()
 
-        # Verify CRLF consistency (no lone LF introduced into CRLF KiCad 9 file)
+        # Verify line-ending consistency matches original file (CRLF on Windows, LF on Linux)
         saved_bytes = sch_copy.read_bytes()
-        assert b"\r\n" in saved_bytes
-        assert b"\n" not in saved_bytes.replace(b"\r\n", b"")
+        if b"\r\n" in orig_bytes:
+            assert b"\r\n" in saved_bytes
+            assert b"\n" not in saved_bytes.replace(b"\r\n", b"")
+        else:
+            assert b"\r\n" not in saved_bytes
 
         # Reload, verify metadata, delete, and assert 100% byte-for-byte restoration
         reloaded = SchematicDocument.load(sch_copy)
