@@ -147,18 +147,26 @@
       return `\n\n@@SN_MATH_${idx}@@\n\n`;
     });
 
-    // 3. Extract inline math $ ... $ (avoids escaped \$ and stray whitespace-bounded $)
-    work = work.replace(/(^|[^\\])\$([^\s$](?:[^$\n]*?[^\s$])?)\$/g, (match, prefix, expr) => {
+    // 3. Extract inline math $ ... $ (supports optional inner whitespace for math expressions
+    // while still ignoring currency prose like "$5 and $10" and escaped \$)
+    work = work.replace(/(^|[^\\])\$([^$\n]+?)\$/g, (match, prefix, expr) => {
+      const trimmed = expr.trim();
+      if (!trimmed) return match;
+      const hasOuterSpace = expr !== trimmed;
+      const looksLikeMath = /[\\_^=+\-*/{}()<>|]/.test(trimmed);
+      if (hasOuterSpace && !looksLikeMath) {
+        return match;
+      }
       const idx = mathTokens.length;
       let rendered = "";
       if (window.katex) {
-        rendered = window.katex.renderToString(expr.trim(), {
+        rendered = window.katex.renderToString(trimmed, {
           displayMode: false,
           throwOnError: false,
           strict: false,
         });
       } else {
-        rendered = `<code>${escapeHtml(expr.trim())}</code>`;
+        rendered = `<code>${escapeHtml(trimmed)}</code>`;
       }
       mathTokens.push(rendered);
       return `${prefix}@@SN_MATH_${idx}@@`;

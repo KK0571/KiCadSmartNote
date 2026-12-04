@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.wintypes as wintypes
+import faulthandler
 import json
 import logging
 import os
@@ -35,12 +36,36 @@ from typing import Callable
 # Allow direct execution via `python src/main.py`, module import, or frozen PyInstaller exe
 if getattr(sys, "frozen", False):
     _LOG_PATH = Path.home() / ".kicad_smartnote.log"
+    _CRASH_LOG_PATH = Path.home() / ".kicad_smartnote_crash.log"
 else:
     _SRC_DIR = Path(__file__).resolve().parent
     _REPO_ROOT = _SRC_DIR.parent
     if str(_SRC_DIR) not in sys.path:
         sys.path.insert(0, str(_SRC_DIR))
     _LOG_PATH = _REPO_ROOT / "smartnote_runtime.log"
+    _CRASH_LOG_PATH = _REPO_ROOT / "smartnote_crash.log"
+
+_CRASH_LOG_FILE = None
+
+
+def _setup_crash_handlers(logger: logging.Logger) -> None:
+    """Enable C-level faulthandler dump & unhandled Python exception logging."""
+    global _CRASH_LOG_FILE
+    try:
+        if _CRASH_LOG_FILE is None:
+            _CRASH_LOG_FILE = open(_CRASH_LOG_PATH, "a", encoding="utf-8")
+            faulthandler.enable(file=_CRASH_LOG_FILE, all_threads=True)
+    except Exception:
+        pass
+
+    def _excepthook(exc_type, exc_value, exc_tb) -> None:
+        logger.critical(
+            "Unhandled exception:\n%s",
+            "".join(traceback.format_exception(exc_type, exc_value, exc_tb)),
+        )
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = _excepthook
 
 
 def _setup_logging() -> logging.Logger:
@@ -63,6 +88,7 @@ def _setup_logging() -> logging.Logger:
 
 
 LOG = _setup_logging()
+_setup_crash_handlers(LOG)
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, QUrl, Qt, Signal  # noqa: E402
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QIcon, QPainter, QPixmap  # noqa: E402
@@ -227,7 +253,15 @@ class WindowsHotkeyFilter(QAbstractNativeEventFilter):
     def register(self, hotkey_id: int, modifiers: int, vk: int) -> bool:
         if sys.platform != "win32":
             return False
-        ok = bool(ctypes.windll.user32.RegisterHotKey(None, hotkey_id, modifiers, vk))
+        user32 = ctypes.windll.user32
+        user32.RegisterHotKey.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        user32.RegisterHotKey.restype = wintypes.BOOL
+        ok = bool(user32.RegisterHotKey(None, hotkey_id, modifiers, vk))
         if ok:
             self._registered_ids.append(hotkey_id)
         return ok
@@ -235,8 +269,11 @@ class WindowsHotkeyFilter(QAbstractNativeEventFilter):
     def unregister_all(self) -> None:
         if sys.platform != "win32":
             return
+        user32 = ctypes.windll.user32
+        user32.UnregisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.UnregisterHotKey.restype = wintypes.BOOL
         for hid in self._registered_ids:
-            ctypes.windll.user32.UnregisterHotKey(None, hid)
+            user32.UnregisterHotKey(None, hid)
         self._registered_ids.clear()
 
     def nativeEventFilter(self, event_type: bytes, message: int):  # type: ignore[override]
@@ -269,11 +306,17 @@ class KiCadDoubleClickHook(QObject):
         self._hook_proc = None
         self._last_click_time: float = 0.0
         self._last_click_pos: tuple[int, int] = (0, 0)
+        self._pending_dblclick: tuple[int, int] | None = None
         self._dbl_time_sec: float = (
             ctypes.windll.user32.GetDoubleClickTime() / 1000.0
             if sys.platform == "win32"
             else 0.4
         )
+        # Poll pending double-click coordinates safely on Qt's main event loop
+        # rather than allocating Qt objects re-entrantly inside WH_MOUSE_LL!
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(30)
+        self._poll_timer.timeout.connect(self._drain_pending_dblclick)
 
     def start(self) -> bool:
         if sys.platform != "win32" or self._hook_handle is not None:
@@ -283,6 +326,15 @@ class KiCadDoubleClickHook(QObject):
             ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
         )
         user32 = ctypes.windll.user32
+        user32.SetWindowsHookExW.argtypes = [
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        user32.SetWindowsHookExW.restype = ctypes.c_void_p
+        user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+        user32.UnhookWindowsHookEx.restype = wintypes.BOOL
         user32.CallNextHookEx.argtypes = [
             ctypes.c_void_p,
             ctypes.c_int,
@@ -303,7 +355,7 @@ class KiCadDoubleClickHook(QObject):
                 self._last_click_pos = (x, y)
                 if dt <= self._dbl_time_sec and dx <= 6 and dy <= 6:
                     self._last_click_time = 0.0
-                    QTimer.singleShot(0, lambda px=x, py=y: self._check_and_emit(px, py))
+                    self._pending_dblclick = (x, y)
             return user32.CallNextHookEx(None, n_code, w_param, l_param)
 
         self._hook_proc = HOOKPROC(_low_level_mouse_proc)
@@ -312,15 +364,27 @@ class KiCadDoubleClickHook(QObject):
             self._hook_proc = None
             return False
         self._hook_handle = int(handle)
+        self._poll_timer.start()
         return True
+
+    def _drain_pending_dblclick(self) -> None:
+        pt = self._pending_dblclick
+        if pt is not None:
+            self._pending_dblclick = None
+            self._check_and_emit(pt[0], pt[1])
 
     def _check_and_emit(self, x: int, y: int) -> None:
         if is_point_in_kicad_canvas(x, y) is not None:
             self.doubleClicked.emit(x, y)
 
     def stop(self) -> None:
+        self._poll_timer.stop()
+        self._pending_dblclick = None
         if sys.platform == "win32" and self._hook_handle is not None:
-            ctypes.windll.user32.UnhookWindowsHookEx(self._hook_handle)
+            user32 = ctypes.windll.user32
+            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+            user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+            user32.UnhookWindowsHookEx(ctypes.c_void_p(self._hook_handle))
             self._hook_handle = None
             self._hook_proc = None
 
@@ -336,7 +400,7 @@ class SmartNoteCompanion(QObject):
         enable_tray: bool = True,
         enable_dock_bar: bool = True,
         enable_hotkeys: bool = True,
-        enable_double_click: bool = True,
+        enable_double_click: bool = False,
         enable_ipc_server: bool = True,
         on_release_singleton: Callable[[], None] | None = None,
     ) -> None:
@@ -883,6 +947,7 @@ class SmartNoteCompanion(QObject):
         return failed
 
     def _on_hotkey(self, hotkey_id: int) -> None:
+        LOG.info("Global hotkey triggered: id=%d", hotkey_id)
         if hotkey_id == HOTKEY_NEW_NOTE:
             self.open_new_note()
         elif hotkey_id == HOTKEY_EDIT_NOTE:
@@ -1156,6 +1221,7 @@ class SmartNoteCompanion(QObject):
 
     def update_selected_note(self) -> None:
         """Hotkey `Alt+U` / Menu「↻ 更新」: save latest KiCad edits, recalc selected (or latest) card, and paste live."""
+        LOG.info("update_selected_note invoked")
         if not self._ensure_schematic_bound():
             return
         assert self._schematic_path is not None
@@ -1345,16 +1411,16 @@ class SmartNoteCompanion(QObject):
         win = is_point_in_kicad_canvas(screen_x, screen_y)
         if win is None:
             return
-        # Prefer clipboard selection inspection first; fall back to coordinate hit-test
+        # Only inspect the actively selected SmartNote via clipboard (avoid inaccurate
+        # un-zoomed fit_sheet coordinate fallback that causes false positives when zoomed/panned).
         hit = self._clipboard_bridge.inspect_selected_smartnote(win.hwnd)
-        replace_selected = hit is not None
-        if hit is None:
-            doc = SchematicDocument.load(self._schematic_path)
-            notes = doc.list_smartnotes()
-            if not notes:
-                return
-            x_mm, y_mm = ViewportTransform.fit_sheet(win).screen_to_mm(screen_x, screen_y)
-            hit = find_note_at_mm(notes, x_mm, y_mm, margin_mm=6.0)
+        LOG.info(
+            "kicad_double_click pos=(%d,%d) hwnd=%s hit=%s",
+            screen_x,
+            screen_y,
+            win.hwnd,
+            hit.canonical_id if hit is not None else None,
+        )
         if hit is not None:
             doc = SchematicDocument.load(self._schematic_path)
             comps = doc.get_components(recursive=True)
@@ -1369,7 +1435,7 @@ class SmartNoteCompanion(QObject):
                 )
             )
             self._edit_target_hwnd = win.hwnd
-            self._edit_replace_selected = replace_selected
+            self._edit_replace_selected = True
             self._edit_is_new_paste = False
             self._ensure_editor().open_note(
                 note_id=hit_id,
@@ -1385,6 +1451,7 @@ class SmartNoteCompanion(QObject):
 
     def open_new_note(self) -> None:
         """Hotkey `Alt+N` / Menu「添加 SmartNote」: open floating editor and paste live into KiCad."""
+        LOG.info("open_new_note invoked")
         if not self._ensure_schematic_bound():
             return
         assert self._schematic_path is not None
@@ -1419,6 +1486,7 @@ class SmartNoteCompanion(QObject):
 
     def open_edit_note(self) -> None:
         """Hotkey `Alt+E` / Menu「编辑选中卡片」: inspect selected card in KiCad and edit live."""
+        LOG.info("open_edit_note invoked")
         if not self._ensure_schematic_bound():
             return
         assert self._schematic_path is not None
@@ -1805,20 +1873,27 @@ def main(argv: list[str] | None = None) -> int:
         h = _mutex_handle[0]
         if h and sys.platform == "win32":
             _mutex_handle[0] = None
-            ctypes.windll.kernel32.CloseHandle(h)
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.CloseHandle(ctypes.c_void_p(h))
 
     if sys.platform == "win32":
         kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = wintypes.BOOL
         ERROR_ALREADY_EXISTS = 183
         for _attempt in range(15):
             handle = kernel32.CreateMutexW(None, False, SINGLETON_MUTEX_NAME)
             last_err = kernel32.GetLastError()
             if last_err != ERROR_ALREADY_EXISTS:
-                _mutex_handle[0] = handle
+                _mutex_handle[0] = int(handle) if handle else None
                 break
             # Another instance holds the mutex — try waking it up via IPC!
             if handle:
-                kernel32.CloseHandle(handle)
+                kernel32.CloseHandle(ctypes.c_void_p(handle))
             if _send_wake_to_running_instance(args.sch):
                 LOG.info("Woke existing SmartNote Companion instance via IPC (sch=%s)", args.sch)
                 return 0

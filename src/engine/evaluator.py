@@ -636,6 +636,8 @@ class _SafeASTEvaluator:
                 return op_fn(left, right)
             except ZeroDivisionError as exc:
                 raise EvaluationError("Division by zero") from exc
+            except OverflowError as exc:
+                raise EvaluationError("Numeric overflow") from exc
             except pint.DimensionalityError as exc:
                 raise EvaluationError(f"Dimensionality error: {exc}") from exc
 
@@ -653,7 +655,7 @@ class _SafeASTEvaluator:
                 return fn(*args)
             except EvaluationError:
                 raise
-            except (ValueError, TypeError, ZeroDivisionError, pint.DimensionalityError) as exc:
+            except (ValueError, TypeError, ZeroDivisionError, OverflowError, pint.DimensionalityError) as exc:
                 raise EvaluationError(f"Error in {fn_name}(): {exc}") from exc
 
         raise EvaluationError(f"Disallowed expression syntax: {type(node).__name__}")
@@ -713,6 +715,14 @@ def evaluate_expression(
             referenced_refs=evaluator.referenced_refs,
             missing_refs=evaluator.missing_refs,
             error=str(exc),
+        )
+    except OverflowError as exc:
+        return EvalResult(
+            raw_expression=raw,
+            formatted="ERR: OVERFLOW",
+            referenced_refs=evaluator.referenced_refs,
+            missing_refs=evaluator.missing_refs,
+            error=f"Numeric overflow: {exc}",
         )
 
 

@@ -10,6 +10,7 @@ metadata inside the output PNG's `tEXt` chunk.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import struct
@@ -36,7 +37,11 @@ from PySide6.QtCore import (  # noqa: E402
     QUrl,
 )
 from PySide6.QtGui import QColor, QImage  # noqa: E402
-from PySide6.QtWebEngineCore import QWebEngineSettings  # noqa: E402
+from PySide6.QtWebEngineCore import (  # noqa: E402
+    QWebEnginePage,
+    QWebEngineProfile,
+    QWebEngineSettings,
+)
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -107,6 +112,9 @@ class RenderedCard:
     render_time_ms: float
 
 
+LOG = logging.getLogger("kicad_smartnote")
+
+
 def _image_has_visible_pixels(image: QImage) -> bool:
     """Fast check whether a grabbed QImage contains any non-transparent pixels."""
     if image.isNull() or image.width() <= 0 or image.height() <= 0:
@@ -118,10 +126,31 @@ def _image_has_visible_pixels(image: QImage) -> bool:
     )
     buf = rgba.constBits()
     mv = memoryview(buf).cast("B")
-    # Fast coarse stride check first (<0.1 ms on normal non-blank cards)
-    if any(mv[3::64]):
-        return True
-    return any(mv[3::4])
+    try:
+        # Fast coarse stride check first (<0.1 ms on normal non-blank cards)
+        if any(mv[3::64]):
+            return True
+        return any(mv[3::4])
+    finally:
+        mv.release()
+
+
+def _image_covers_card_quadrants(image: QImage) -> bool:
+    """Verify all 9 interior grid points (3x3) of a solid/translucent card are painted.
+
+    Catches Chromium offscreen compositor partial-tile frames (e.g., only top-left 1/4
+    or a single center strip painted while remaining tiles are still transparent).
+    """
+    w, h = image.width(), image.height()
+    if image.isNull() or w < 16 or h < 16:
+        return False
+    for yf in (0.15, 0.50, 0.85):
+        y = max(0, min(h - 1, int(h * yf)))
+        for xf in (0.15, 0.50, 0.85):
+            x = max(0, min(w - 1, int(w * xf)))
+            if image.pixelColor(x, y).alpha() == 0:
+                return False
+    return True
 
 
 def _encode_qimage_png_fast(
@@ -198,6 +227,13 @@ class CardRenderer:
         self._pending_js_callbacks: set[Any] = set()
         self._rendering: bool = False
         self._view = QWebEngineView()
+        # Use a dedicated off-the-record profile so Chromium's per-origin HostZoomMap
+        # is completely isolated from FloatingEditorWindow (which loads the same file://
+        # editor.html and may be zoomed by the user via Ctrl+Wheel / Ctrl+±).
+        self._profile = QWebEngineProfile()
+        self._page = QWebEnginePage(self._profile, self._view)
+        self._view.setPage(self._page)
+
         self._view.setWindowFlags(
             Qt.WindowType.Tool
             | Qt.WindowType.FramelessWindowHint
@@ -207,7 +243,7 @@ class CardRenderer:
         self._view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._view.setStyleSheet("background: transparent;")
 
-        page = self._view.page()
+        page = self._page
         page.setBackgroundColor(QColor(0, 0, 0, 0))
 
         settings = page.settings()
@@ -221,7 +257,9 @@ class CardRenderer:
         self._view.show()
 
         self._load_page()
-        self._configure_zoom_canvas(self._default_dpr, min_css_w=720, min_css_h=900)
+        # Pre-allocate the full standard height (1200 CSS px) at startup so the first
+        # real render never triggers an offscreen QWebEngineView resize mid-capture.
+        self._configure_zoom_canvas(self._default_dpr, min_css_w=720, min_css_h=1200)
 
     def _load_page(self) -> None:
         loop = QEventLoop()
@@ -254,7 +292,10 @@ class CardRenderer:
         screen_dpr = max(1.0, float(self._view.devicePixelRatioF()))
         effective_zoom = target_dpr / screen_dpr
         changed = False
-        if self._current_dpr != target_dpr:
+        if (
+            self._current_dpr != target_dpr
+            or abs(float(self._view.zoomFactor()) - effective_zoom) > 1e-3
+        ):
             self._view.setZoomFactor(effective_zoom)
             self._current_dpr = target_dpr
             changed = True
@@ -289,7 +330,6 @@ class CardRenderer:
         if not done[0]:
             loop.exec()
         timer.stop()
-        self._pending_js_callbacks.discard(_cb)
         return result[0]
 
     def _run_js_json(self, expr: str, timeout_ms: int = 5000) -> Any:
@@ -394,9 +434,12 @@ class CardRenderer:
         t0 = time.perf_counter()
         scale_dpr = float(dpr if dpr is not None else self._default_dpr)
         expect_content = bool(markdown.strip())
-        effective_zoom, _ = self._configure_zoom_canvas(
+        effective_zoom, zoom_changed = self._configure_zoom_canvas(
             scale_dpr, min_css_w=max_width_px + 40, min_css_h=1200
         )
+        if zoom_changed:
+            self._wait_ms(25)
+            self._app.processEvents()
 
         payload = {
             "markdown": markdown,
@@ -456,7 +499,7 @@ class CardRenderer:
         )
         if resized:
             self._trigger_paint_fence()
-        self._wait_painted()
+        self._wait_painted(settle_ms=50 if (zoom_changed or resized) else 22)
 
         logical_w = max(1, int(math.ceil(css_w * effective_zoom)))
         logical_h = max(1, int(math.ceil(css_h * effective_zoom)))
@@ -470,27 +513,47 @@ class CardRenderer:
                 img = img.copy(0, 0, min(target_w, img.width()), min(target_h, img.height()))
             return img
 
+        def _frame_complete(img: QImage) -> bool:
+            if not expect_content:
+                return True
+            if bg_mode in ("solid", "translucent"):
+                return _image_covers_card_quadrants(img)
+            return _image_has_visible_pixels(img)
+
         image = _grab_card()
 
-        # Guard against Chromium offscreen compositor returning an all-transparent frame
-        if expect_content and not _image_has_visible_pixels(image):
-            for retry_ms in (25, 50, 90, 150):
+        # Guard against Chromium offscreen compositor returning blank or partial-tile frames
+        if not _frame_complete(image):
+            LOG.warning(
+                "CardRenderer grabbed incomplete frame (%dx%d bg=%s); retrying compositor sync",
+                image.width(),
+                image.height(),
+                bg_mode,
+            )
+            for retry_ms in (35, 65, 100, 150, 220):
                 self._view.update()
                 self._trigger_paint_fence()
                 self._wait_painted(timeout_ms=600, settle_ms=retry_ms)
                 image = _grab_card()
-                if _image_has_visible_pixels(image):
+                if _frame_complete(image):
                     break
 
-        if expect_content and not _image_has_visible_pixels(image):
+        if not _frame_complete(image):
+            LOG.warning(
+                "CardRenderer frame still incomplete after retries (%dx%d bg=%s); reloading page",
+                image.width(),
+                image.height(),
+                bg_mode,
+            )
             # Full offscreen page reload recovery if Chromium backing store was lost
             self._load_page()
             self._current_dpr = None
             effective_zoom, _ = self._configure_zoom_canvas(
                 scale_dpr, min_css_w=css_w + 16, min_css_h=css_h + 16
             )
+            self._wait_ms(30)
             self._run_js_json(render_script)
-            self._wait_painted(timeout_ms=800, settle_ms=60)
+            self._wait_painted(timeout_ms=800, settle_ms=80)
             image = _grab_card()
 
         png_bytes = _encode_qimage_png_fast(image, meta=meta)
@@ -584,7 +647,14 @@ class CardRenderer:
         return rendered, meta, eval_res
 
     def close(self) -> None:
-        """Release the offscreen QWebEngineView cleanly."""
+        """Release the offscreen QWebEngineView and its isolated profile cleanly."""
         self._view.close()
+        if getattr(self, "_page", None) is not None:
+            self._page.deleteLater()
+            self._page = None
         self._view.deleteLater()
         self._app.processEvents()
+        if getattr(self, "_profile", None) is not None:
+            self._profile.deleteLater()
+            self._profile = None
+            self._app.processEvents()

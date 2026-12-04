@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kicad-smartnote"
-version = "0.4.1"
+version = "0.4.2"
 description = "Parametric engineering calculation and rich-text annotation widget system for KiCad 9/10"
 readme = "README.md"
 license = { text = "MIT" }

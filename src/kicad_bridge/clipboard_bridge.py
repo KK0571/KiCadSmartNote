@@ -474,8 +474,16 @@ class WindowsClipboardBridge:
         png_bytes: bytes,
         replace_selected: bool = False,
         defer_ms: int = 120,
+        restore_clipboard: bool = True,
+        restore_delay_ms: int = 350,
     ) -> bool:
-        """Synchronously put SmartNote `(image ...)` onto Win32 clipboard and paste live into KiCad."""
+        """Synchronously put SmartNote `(image ...)` onto Win32 clipboard and paste live into KiCad.
+
+        When `restore_clipboard=True`, restores the user's previous clipboard text shortly after
+        KiCad processes `Ctrl+V` (only if the clipboard still holds our SmartNote payload, so any
+        subsequent user `Ctrl+C` is never clobbered).
+        """
+        previous_text = _get_clipboard_text_sync() if restore_clipboard else ""
         wrap = False if self.last_copied_wrapped is None else self.last_copied_wrapped
         sexpr = format_smartnote_for_clipboard(
             note_uuid=note_uuid,
@@ -488,13 +496,27 @@ class WindowsClipboardBridge:
         if not _set_clipboard_text_sync(sexpr):
             return False
 
+        def _restore_previous_clipboard() -> None:
+            if not restore_clipboard or previous_text == sexpr:
+                return
+            if _get_clipboard_text_sync() == sexpr:
+                _set_clipboard_text_sync(previous_text)
+
         def _dispatch_paste() -> int:
             _focus_hwnd(kicad_hwnd)
             time.sleep(0.05)
             if replace_selected:
                 _send_key(VK_DELETE)
                 time.sleep(0.06)
-            return _send_ctrl_key(VK_V)
+            sent = _send_ctrl_key(VK_V)
+            if restore_clipboard and previous_text != sexpr:
+                if QApplication.instance() is not None and restore_delay_ms > 0:
+                    QTimer.singleShot(restore_delay_ms, _restore_previous_clipboard)
+                else:
+                    if restore_delay_ms > 0:
+                        time.sleep(restore_delay_ms / 1000.0)
+                    _restore_previous_clipboard()
+            return sent
 
         # Defer SendInput slightly so Qt finishes hiding any popup/editor window first
         if defer_ms > 0 and QApplication.instance() is not None:

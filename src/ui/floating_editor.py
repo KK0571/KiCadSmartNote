@@ -112,6 +112,7 @@ class FloatingEditorWindow(QWidget):
         self._last_visible: bool = False
         self._current_theme: str = "light"
         self._current_bg_mode: str = DEFAULT_BG_MODE
+        self._pending_js_callbacks: set[Any] = set()
         self._resize_edges: Qt.Edge = Qt.Edge(0)
         self._resize_start_global: QPoint = QPoint()
         self._resize_start_geom: QRect = QRect()
@@ -274,7 +275,10 @@ class FloatingEditorWindow(QWidget):
                 x = ctypes.c_short(msg.lParam & 0xFFFF).value
                 y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
                 rect = wintypes.RECT()
-                if ctypes.windll.user32.GetWindowRect(int(self.winId()), ctypes.byref(rect)):
+                user32 = ctypes.windll.user32
+                user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+                user32.GetWindowRect.restype = wintypes.BOOL
+                if user32.GetWindowRect(ctypes.c_void_p(int(self.winId())), ctypes.byref(rect)):
                     dpr = max(1.0, float(self.devicePixelRatioF()))
                     border = max(_RESIZE_MARGIN_PX, int(round(_RESIZE_MARGIN_PX * dpr)))
                     corner = max(_CORNER_HIT_PX, int(round(_CORNER_HIT_PX * dpr)))
@@ -412,17 +416,24 @@ class FloatingEditorWindow(QWidget):
     def _run_js(self, script: str, timeout_ms: int = 3000) -> Any:
         loop = QEventLoop()
         out: list[Any] = [None]
+        done = [False]
 
         def _cb(val: Any) -> None:
             out[0] = val
-            loop.quit()
+            done[0] = True
+            self._pending_js_callbacks.discard(_cb)
+            if loop.isRunning():
+                loop.quit()
 
+        # Keep strong reference until Chromium actually invokes `_cb` (prevents shiboken6 UAF)
+        self._pending_js_callbacks.add(_cb)
         self._view.page().runJavaScript(script, _cb)
         timer = QTimer()
         timer.setSingleShot(True)
         timer.timeout.connect(loop.quit)
         timer.start(timeout_ms)
-        loop.exec()
+        if not done[0]:
+            loop.exec()
         timer.stop()
         return out[0]
 
