@@ -226,7 +226,15 @@ def _open_local_path(path: Path) -> bool:
 
 
 def _create_tray_icon() -> QIcon:
-    """Create a crisp programmatic SmartNote icon (no external .ico asset required)."""
+    """Create the SmartNote tray icon from bundled `ui/assets/icon.png` with programmatic fallback."""
+    from kicad_bridge.plugin_installer import resolve_app_icon_path
+
+    icon_path = resolve_app_icon_path()
+    if icon_path is not None:
+        icon = QIcon(str(icon_path))
+        if not icon.isNull():
+            return icon
+
     pix = QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
@@ -1803,6 +1811,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable the docked CAD menu bar on KiCad Schematic Editor (use system tray + hotkeys only).",
     )
+    parser.add_argument(
+        "--install-plugin",
+        action="store_true",
+        help="Register the KiCad ActionPlugin toolbar launcher into KiCad scripting/plugins and exit.",
+    )
+    parser.add_argument(
+        "--uninstall-plugin",
+        action="store_true",
+        help="Remove the KiCad ActionPlugin launcher registered by --install-plugin and exit.",
+    )
+    parser.add_argument(
+        "--kicad-version",
+        type=str,
+        default=None,
+        help="Target KiCad version (e.g. 9.0, 10.0) for --install-plugin / --uninstall-plugin.",
+    )
     return parser
 
 
@@ -1810,9 +1834,31 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    # Mode -1: Uninstall registered KiCad ActionPlugin launcher (no GUI needed)
+    if args.uninstall_plugin:
+        from kicad_bridge.plugin_installer import uninstall_kicad_plugin_files
+
+        removed = uninstall_kicad_plugin_files(kicad_version=args.kicad_version)
+        if removed:
+            for path in removed:
+                print(f"[SmartNote] Removed KiCad plugin: {path}")
+        else:
+            print("[SmartNote] No registered KiCad plugin found to remove.")
+        return 0
+
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv if argv is None else ["kicad-smartnote", *argv])
     app.setQuitOnLastWindowClosed(False)
+
+    # Mode -1b: Register KiCad ActionPlugin launcher into KiCad scripting/plugins
+    if args.install_plugin:
+        from kicad_bridge.plugin_installer import install_kicad_plugin_files
+
+        installed = install_kicad_plugin_files(kicad_version=args.kicad_version)
+        for path in installed:
+            print(f"[SmartNote] Installed KiCad plugin -> {path}")
+        print("[SmartNote] Restart KiCad PCB Editor (or reload plugins) to see the SN toolbar icon.")
+        return 0
 
     # Mode 0: One-shot CLI export project notes summary
     if args.export_notes is not None:

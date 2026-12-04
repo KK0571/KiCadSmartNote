@@ -28,43 +28,16 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter  # noqa: E402
-
 from install_plugin import resolve_venv_executables  # noqa: E402
+from kicad_bridge.plugin_installer import render_plugin_icon_png  # noqa: E402
 
 METADATA_PATH = REPO_ROOT / "kicad_plugin" / "metadata.json"
 PLUGIN_SRC_DIR = REPO_ROOT / "kicad_plugin" / "plugins"
 
 
 def _render_icon_png(size: int) -> bytes:
-    """Render a crisp `size x size` RGBA PNG icon for KiCad PCM and toolbar."""
-    app = QGuiApplication.instance()
-    if app is None:
-        app = QGuiApplication([])
-
-    img = QImage(size, size, QImage.Format.Format_RGBA8888)
-    img.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(img)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    pad = max(1, size // 16)
-    radius = max(3, size // 5)
-    painter.setBrush(QColor("#1e3a8a"))
-    painter.setPen(QColor("#93c5fd"))
-    painter.drawRoundedRect(pad, pad, size - 2 * pad, size - 2 * pad, radius, radius)
-
-    painter.setPen(QColor("#ffffff"))
-    font = QFont("Segoe UI", max(8, int(size * 0.38)), QFont.Weight.Bold)
-    painter.setFont(font)
-    painter.drawText(img.rect(), Qt.AlignmentFlag.AlignCenter, "SN")
-    painter.end()
-
-    ba = QByteArray()
-    buf = QBuffer(ba)
-    buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    img.save(buf, "PNG")
-    buf.close()
-    return bytes(ba.data())
+    """Render a crisp 4x-supersampled `size x size` RGBA PNG icon for KiCad PCM and toolbar."""
+    return render_plugin_icon_png(size)
 
 
 def build_pcm_zip(
@@ -88,12 +61,12 @@ def build_pcm_zip(
         "main_py": str(main_py),
     }
 
-    icon_64 = _render_icon_png(64)
-    icon_24 = _render_icon_png(24)
+    icon_pcm = _render_icon_png(128)
+    icon_toolbar = _render_icon_png(32)
 
     with zipfile.ZipFile(out_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("metadata.json", METADATA_PATH.read_text(encoding="utf-8"))
-        zf.writestr("resources/icon.png", icon_64)
+        zf.writestr("resources/icon.png", icon_pcm)
         zf.writestr(
             "plugins/__init__.py",
             (PLUGIN_SRC_DIR / "__init__.py").read_text(encoding="utf-8"),
@@ -106,7 +79,7 @@ def build_pcm_zip(
             "plugins/smartnote_runtime.json",
             json.dumps(runtime_cfg, indent=2, ensure_ascii=False),
         )
-        zf.writestr("plugins/icon.png", icon_24)
+        zf.writestr("plugins/icon.png", icon_toolbar)
 
     return out_path
 

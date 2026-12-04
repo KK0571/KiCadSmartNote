@@ -163,6 +163,8 @@ def build_pyinstaller_onedir(
             # Bundle 100% offline frontend assets (HTML, CSS, JS, Marked, KaTeX + 20 woff2 fonts, CodeMirror 6)
             "--add-data",
             f"{SRC_DIR / 'ui' / 'web_assets'}{data_sep}ui/web_assets",
+            "--add-data",
+            f"{SRC_DIR / 'ui' / 'assets'}{data_sep}ui/assets",
             # Bundle Pint unit definition registries (default_en.txt, constants_en.txt, etc.)
             "--collect-data",
             "pint",
@@ -275,15 +277,15 @@ def pack_standalone_pcm_zip(
     )
     out_zip.parent.mkdir(parents=True, exist_ok=True)
 
-    icon_64 = _render_icon_png(64)
-    icon_24 = _render_icon_png(24)
+    icon_pcm = _render_icon_png(128)
+    icon_toolbar = _render_icon_png(32)
 
     file_count = 0
     with zipfile.ZipFile(
         out_zip, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=compresslevel
     ) as zf:
         zf.writestr("metadata.json", METADATA_PATH.read_text(encoding="utf-8"))
-        zf.writestr("resources/icon.png", icon_64)
+        zf.writestr("resources/icon.png", icon_pcm)
         zf.writestr(
             "plugins/__init__.py",
             (PLUGIN_SRC_DIR / "__init__.py").read_text(encoding="utf-8"),
@@ -292,7 +294,7 @@ def pack_standalone_pcm_zip(
             "plugins/smartnote_action.py",
             (PLUGIN_SRC_DIR / "smartnote_action.py").read_text(encoding="utf-8"),
         )
-        zf.writestr("plugins/icon.png", icon_24)
+        zf.writestr("plugins/icon.png", icon_toolbar)
         if INSTALL_DOC_PATH.is_file():
             zf.writestr("plugins/INSTALL.md", INSTALL_DOC_PATH.read_text(encoding="utf-8"))
 

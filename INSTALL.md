@@ -16,10 +16,10 @@
 
 ## 二、一键安装步骤（KiCad 扩展内容管理器）
 
-1. 将安装包 `kicad-smartnote-0.4.2-win64-pcm.zip` 复制到目标电脑任意目录（**不需要手动解压**）。
+1. 将安装包 `kicad-smartnote-0.4.3-win64-pcm.zip` 复制到目标电脑任意目录（**不需要手动解压**）。
 2. 打开 **KiCad 9 主界面**，点击 **扩展内容管理器（Plugin and Content Manager）**。
 3. 点击窗口左下角的 **`从文件安装...`（Install from File...）** 按钮。
-4. 在弹出的文件选择框中选中 `kicad-smartnote-0.4.2-win64-pcm.zip`，等待数秒自动解压完成。
+4. 在弹出的文件选择框中选中 `kicad-smartnote-0.4.3-win64-pcm.zip`，等待数秒自动解压完成。
 5. 切换到 **「已安装」** 页签，看到蓝底 **`SN`** 图标的 **KiCad SmartNote** 即表示安装成功。
 
 ---

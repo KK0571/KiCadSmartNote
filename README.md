@@ -1,8 +1,18 @@
-# KiCad SmartNote
+<p align="center">
+  <img src="https://raw.githubusercontent.com/KK0571/KiCadSmartNote/main/src/ui/assets/icon.png" width="96" height="96" alt="KiCad SmartNote Logo" />
+</p>
 
-**English** | [简体中文](README-CN.md)
+<h1 align="center">KiCad SmartNote</h1>
 
-![License: MIT](https://img.shields.io/badge/License-MIT-green) ![KiCad 9/10](https://img.shields.io/badge/KiCad-9%20%2F%2010-1e3a8a) ![Co-created by Human HW Engineer + Gemini 4 Neon](https://img.shields.io/badge/Co--created%20by-Human%20HW%20Engineer%20%2B%20Gemini%204%20Neon-6366f1)
+<p align="center">
+  <strong>English</strong> | <a href="README-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/License-MIT-green" alt="License: MIT" />
+  <img src="https://img.shields.io/badge/KiCad-9%20%2F%2010-1e3a8a" alt="KiCad 9/10" />
+  <img src="https://img.shields.io/badge/Co--created%20by-Human%20HW%20Engineer%20%2B%20Gemini%204%20Neon-6366f1" alt="Co-created by Human HW Engineer + Gemini 4 Neon" />
+</p>
 
 A parametric engineering calculation and rich-text annotation plugin system for **KiCad 9 / 10**.  
 Write **Markdown, GFM engineering tables, LaTeX math (offline KaTeX), and live dimensional component calculations** directly inside your schematics. Both the rendered **4x (384 DPI) PNG** and its editable source metadata are stored losslessly inside the PNG `tEXt` chunk—**zero mandatory sidecar files, 100% offline, and natively compatible with KiCad save/undo, Git version control, and ERC**.
@@ -62,9 +72,16 @@ pip install kicad-smartnote
 # or install directly from a release wheel / GitHub:
 pip install git+https://github.com/KK0571/KiCadSmartNote.git
 
-# Launch SmartNote Companion
+# Launch SmartNote Companion directly from terminal
 kicad-smartnote
+
+# (Optional) Register the SN launcher icon into KiCad's scripting/plugins directory
+kicad-smartnote --install-plugin
+# Remove the registered KiCad plugin later if needed:
+kicad-smartnote --uninstall-plugin
 ```
+
+> **Note on `pip` installation**: Standard Python `pip` packages do not modify KiCad's Plugin and Content Manager (PCM) directory during install, so a `pip`-installed `kicad-smartnote` will **not** appear under KiCad PCM's **Installed** tab. You can launch it directly via `kicad-smartnote`, or run `kicad-smartnote --install-plugin` once to register the toolbar icon in KiCad's `scripting/plugins/` directory. If you want it managed inside KiCad PCM, use **Option 1** (`.zip` installer).
 
 ### Option 3: Run from Source (Developers)
 
