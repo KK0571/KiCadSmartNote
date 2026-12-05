@@ -8,16 +8,16 @@
   "author": {
     "name": "KiCadSmartNote",
     "contact": {
-      "web": "https://localhost/kicad-smartnote"
+      "web": "https://github.com/KK0571/KiCadSmartNote"
     }
   },
   "license": "MIT",
   "resources": {
-    "homepage": "https://localhost/kicad-smartnote"
+    "homepage": "https://github.com/KK0571/KiCadSmartNote"
   },
   "versions": [
     {
-      "version": "0.4.3",
+      "version": "0.5.0",
       "status": "testing",
       "kicad_version": "9.0"
     }

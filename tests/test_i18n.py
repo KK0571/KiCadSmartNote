@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from i18n import (
+from kicad_smartnote.i18n import (
     LANG_AUTO,
     LANG_EN_US,
     LANG_ZH_CN,
@@ -85,7 +85,7 @@ class TestI18nLiveUiRetranslation:
     def test_docked_and_editor_menubars_retranslate_live(self, tmp_path: Path) -> None:
         from PySide6.QtWidgets import QApplication
 
-        from ui.docked_menubar import DockedKiCadMenuBar, EditorIntegratedMenuBar
+        from kicad_smartnote.ui.docked_menubar import DockedKiCadMenuBar, EditorIntegratedMenuBar
 
         app = QApplication.instance() or QApplication([])
         assert app is not None

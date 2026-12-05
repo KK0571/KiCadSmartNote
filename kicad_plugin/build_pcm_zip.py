@@ -29,7 +29,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from install_plugin import resolve_venv_executables  # noqa: E402
-from kicad_bridge.plugin_installer import render_plugin_icon_png  # noqa: E402
+from kicad_smartnote.kicad_bridge.plugin_installer import render_plugin_icon_png  # noqa: E402
 
 METADATA_PATH = REPO_ROOT / "kicad_plugin" / "metadata.json"
 PLUGIN_SRC_DIR = REPO_ROOT / "kicad_plugin" / "plugins"
@@ -53,7 +53,7 @@ def build_pcm_zip(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     py_exe, pyw_exe = resolve_venv_executables(repo_root)
-    main_py = repo_root / "src" / "main.py"
+    main_py = repo_root / "src" / "kicad_smartnote" / "main.py"
     runtime_cfg = {
         "repo_root": str(repo_root),
         "python": str(py_exe),

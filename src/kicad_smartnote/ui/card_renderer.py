@@ -45,8 +45,8 @@ from PySide6.QtWebEngineCore import (  # noqa: E402
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from engine.evaluator import ComponentInfo, TemplateResult, render_template  # noqa: E402
-from kicad_bridge.sexpr_parser import (  # noqa: E402
+from kicad_smartnote.engine.evaluator import ComponentInfo, TemplateResult, render_template  # noqa: E402
+from kicad_smartnote.kicad_bridge.sexpr_parser import (  # noqa: E402
     DEFAULT_BG_MODE,
     PNG_SIGNATURE,
     SMARTNOTE_PNG_KEYWORD,
@@ -57,9 +57,10 @@ from kicad_bridge.sexpr_parser import (  # noqa: E402
 
 def _resolve_web_assets_dir() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        frozen_dir = Path(sys._MEIPASS) / "ui" / "web_assets"
-        if frozen_dir.is_dir():
-            return frozen_dir
+        for rel in (Path("kicad_smartnote") / "ui" / "web_assets", Path("ui") / "web_assets"):
+            frozen_dir = Path(sys._MEIPASS) / rel
+            if frozen_dir.is_dir():
+                return frozen_dir
     return Path(__file__).parent / "web_assets"
 
 

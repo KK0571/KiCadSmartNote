@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from kicad_bridge.sexpr_parser import SmartNoteImage, iter_png_chunks
-from ui.card_renderer import compute_physical_size_mm
+from kicad_smartnote.kicad_bridge.sexpr_parser import SmartNoteImage, iter_png_chunks
+from kicad_smartnote.ui.card_renderer import compute_physical_size_mm
 
 try:
     import win32gui

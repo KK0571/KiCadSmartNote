@@ -9,9 +9,9 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from engine.evaluator import render_template
-from kicad_bridge.file_watcher import SchematicWatcher
-from kicad_bridge.markdown_sync import (
+from kicad_smartnote.engine.evaluator import render_template
+from kicad_smartnote.kicad_bridge.file_watcher import SchematicWatcher
+from kicad_smartnote.kicad_bridge.markdown_sync import (
     MarkdownSyncResult,
     export_schematic_notes_to_markdown,
     find_note_markdown_path,
@@ -21,7 +21,7 @@ from kicad_bridge.markdown_sync import (
     sync_markdown_to_schematic,
     write_note_markdown,
 )
-from kicad_bridge.sexpr_parser import (
+from kicad_smartnote.kicad_bridge.sexpr_parser import (
     SchematicDocument,
     SmartNoteMeta,
     create_minimal_png,
@@ -317,8 +317,8 @@ class TestBidirectionalWatcherIntegration:
             watcher.stop()
 
     def test_companion_update_applies_pending_external_md_override(self, tmp_path: Path) -> None:
-        from kicad_bridge.sexpr_parser import extract_smartnote_meta
-        from main import SmartNoteCompanion
+        from kicad_smartnote.kicad_bridge.sexpr_parser import extract_smartnote_meta
+        from kicad_smartnote.main import SmartNoteCompanion
 
         nid = "66666666-aaaa-4bbb-8ccc-000000000006"
         sch = _make_project_with_note(tmp_path, note_id=nid, source="Old KiCad RAM Text")
@@ -376,8 +376,8 @@ class TestBidirectionalWatcherIntegration:
     def test_kicad9_ctrl_v_regenerated_uuid_still_matches_md_without_duplicates(
         self, tmp_path: Path
     ) -> None:
-        from kicad_bridge.sexpr_parser import SmartNoteImage, extract_smartnote_meta
-        from main import SmartNoteCompanion
+        from kicad_smartnote.kicad_bridge.sexpr_parser import SmartNoteImage, extract_smartnote_meta
+        from kicad_smartnote.main import SmartNoteCompanion
 
         canonical_id = "c55981fb-47e5-4546-a093-1224f98c902d"
         kicad_pasted_uuid = "99999999-8888-4777-8666-555555555555"

@@ -162,9 +162,9 @@ def build_pyinstaller_onedir(
             str(SRC_DIR),
             # Bundle 100% offline frontend assets (HTML, CSS, JS, Marked, KaTeX + 20 woff2 fonts, CodeMirror 6)
             "--add-data",
-            f"{SRC_DIR / 'ui' / 'web_assets'}{data_sep}ui/web_assets",
+            f"{SRC_DIR / 'kicad_smartnote' / 'ui' / 'web_assets'}{data_sep}kicad_smartnote/ui/web_assets",
             "--add-data",
-            f"{SRC_DIR / 'ui' / 'assets'}{data_sep}ui/assets",
+            f"{SRC_DIR / 'kicad_smartnote' / 'ui' / 'assets'}{data_sep}kicad_smartnote/ui/assets",
             # Bundle Pint unit definition registries (default_en.txt, constants_en.txt, etc.)
             "--collect-data",
             "pint",
@@ -173,7 +173,7 @@ def build_pyinstaller_onedir(
             cmd.extend(["--hidden-import", hi])
         for mod in _EXCLUDED_MODULES:
             cmd.extend(["--exclude-module", mod])
-        cmd.append(str(SRC_DIR / "main.py"))
+        cmd.append(str(SRC_DIR / "kicad_smartnote" / "main.py"))
         print(f"[BUILD] Running full PyInstaller --onedir ({_platform_tag()})...", flush=True)
 
     subprocess.run(cmd, check=True, cwd=str(REPO_ROOT))

@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-from i18n import DEFAULT_PREFS_PATH
+from kicad_smartnote.i18n import DEFAULT_PREFS_PATH
 
 # Win32 RegisterHotKey modifier bitmasks
 MOD_ALT = 0x0001

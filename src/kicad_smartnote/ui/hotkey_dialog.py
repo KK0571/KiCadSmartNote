@@ -19,14 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from hotkeys import (
+from kicad_smartnote.hotkeys import (
     DEFAULT_HOTKEYS,
     HOTKEY_ACTION_ORDER,
     get_hotkeys,
     normalize_hotkey_string,
     parse_hotkey_string,
 )
-from i18n import tr
+from kicad_smartnote.i18n import tr
 
 _ACTION_LABEL_KEYS: dict[str, str] = {
     "new_note": "hotkey.action.new_note",

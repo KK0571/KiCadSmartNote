@@ -16,14 +16,16 @@ import json
 import sys
 from pathlib import Path
 
+from dataclasses import dataclass
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QMouseEvent
+from PySide6.QtCore import QPoint, QTimer, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QMouseEvent, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QWidget
 
-from hotkeys import format_hotkey_suffix
-from i18n import (
+from kicad_smartnote import GITHUB_REPO_URL, __version__
+from kicad_smartnote.hotkeys import format_hotkey_suffix
+from kicad_smartnote.i18n import (
     LANG_AUTO,
     LANG_EN_US,
     LANG_ZH_CN,
@@ -31,8 +33,9 @@ from i18n import (
     normalize_lang_pref,
     tr,
 )
-from kicad_bridge.coord_mapper import WindowRect, get_foreground_kicad_window
-from kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, normalize_bg_mode
+from kicad_smartnote.kicad_bridge.coord_mapper import WindowRect, get_foreground_kicad_window
+from kicad_smartnote.kicad_bridge.plugin_installer import render_plugin_icon_png
+from kicad_smartnote.kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, normalize_bg_mode
 
 _DEFAULT_OFFSET_FROM_RIGHT = 155
 _DEFAULT_OFFSET_FROM_TOP = 34
@@ -125,12 +128,50 @@ def retranslate_language_submenu(actions: dict[str, QAction]) -> None:
         submenu.setTitle(tr("lang.submenu"))
 
 
+def load_brand_logo_pixmap(logical_size: int = 18) -> QPixmap | None:
+    """Load a crisp HiDPI brand logo `QPixmap` scaled to `logical_size` logical pixels."""
+    try:
+        raw = render_plugin_icon_png(128)
+        if not raw:
+            return None
+        pm = QPixmap()
+        if not pm.loadFromData(raw, "PNG") or pm.isNull():
+            return None
+        pixel_size = max(16, int(logical_size) * 2)
+        scaled = pm.scaled(
+            pixel_size,
+            pixel_size,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(2.0)
+        return scaled
+    except Exception:
+        return None
+
+
+def open_github_repo() -> bool:
+    """Open the official KiCad SmartNote GitHub repository in the default web browser."""
+    return bool(QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL)))
+
+
+@dataclass(frozen=True)
+class HelpSubmenuHandles:
+    submenu: QMenu
+    act_templates: QAction
+    act_syntax: QAction
+    act_about: QAction
+    act_github: QAction
+
+
 def build_help_submenu(
     parent_menu: QMenu,
     on_templates: Callable[[], None],
     on_syntax: Callable[[], None],
-) -> tuple[QMenu, QAction, QAction]:
-    """Build a Help & Templates submenu returning `(submenu, act_templates, act_syntax)`."""
+    on_about: Callable[[], None] | None = None,
+    on_github: Callable[[], None] | None = None,
+) -> HelpSubmenuHandles:
+    """Build the Help & Templates submenu including Version/About and GitHub Repository."""
     submenu = parent_menu.addMenu(tr("menu.help_submenu"))
     submenu.setObjectName("SnHelpSubmenu")
     act_tpl = QAction(tr("menu.help_templates"), submenu)
@@ -140,13 +181,34 @@ def build_help_submenu(
     act_syn = QAction(tr("menu.help_syntax"), submenu)
     act_syn.triggered.connect(lambda checked=False: on_syntax())
     submenu.addAction(act_syn)
-    return submenu, act_tpl, act_syn
+
+    submenu.addSeparator()
+
+    act_about = QAction(tr("menu.help_about", version=__version__), submenu)
+    if on_about is not None:
+        act_about.triggered.connect(lambda checked=False: on_about())
+    submenu.addAction(act_about)
+
+    act_github = QAction(tr("menu.help_github"), submenu)
+    github_handler = on_github if on_github is not None else open_github_repo
+    act_github.triggered.connect(lambda checked=False: github_handler())
+    submenu.addAction(act_github)
+
+    return HelpSubmenuHandles(
+        submenu=submenu,
+        act_templates=act_tpl,
+        act_syntax=act_syn,
+        act_about=act_about,
+        act_github=act_github,
+    )
 
 
-def retranslate_help_submenu(submenu: QMenu, act_tpl: QAction, act_syn: QAction) -> None:
-    submenu.setTitle(tr("menu.help_submenu"))
-    act_tpl.setText(tr("menu.help_templates"))
-    act_syn.setText(tr("menu.help_syntax"))
+def retranslate_help_submenu(handles: HelpSubmenuHandles) -> None:
+    handles.submenu.setTitle(tr("menu.help_submenu"))
+    handles.act_templates.setText(tr("menu.help_templates"))
+    handles.act_syntax.setText(tr("menu.help_syntax"))
+    handles.act_about.setText(tr("menu.help_about", version=__version__))
+    handles.act_github.setText(tr("menu.help_github"))
 
 
 class DockedKiCadMenuBar(QWidget):
@@ -161,6 +223,7 @@ class DockedKiCadMenuBar(QWidget):
     exportNotesRequested = Signal()
     openTemplatesRequested = Signal()
     openSyntaxHelpRequested = Signal()
+    openAboutRequested = Signal()
     hotkeySettingsRequested = Signal()
     selectSchematicRequested = Signal()
     watchToggled = Signal(bool)
@@ -207,6 +270,10 @@ class DockedKiCadMenuBar(QWidget):
                 border: 1px solid #94a3b8;
                 border-radius: 5px;
             }
+            QLabel#SnBrandLogo {
+                background: transparent;
+                padding: 0 1px 0 2px;
+            }
             QLabel#SnDragGrip {
                 color: #64748b;
                 font-size: 12px;
@@ -250,6 +317,19 @@ class DockedKiCadMenuBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(3)
+
+        # Leftmost brand logo
+        self._logo_label = QLabel(self)
+        self._logo_label.setObjectName("SnBrandLogo")
+        self._logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._logo_label.setFixedSize(20, 20)
+        self._logo_label.setCursor(Qt.CursorShape.SizeAllCursor)
+        logo_pm = load_brand_logo_pixmap(18)
+        if logo_pm is not None:
+            self._logo_label.setPixmap(logo_pm)
+        else:
+            self._logo_label.setVisible(False)
+        layout.addWidget(self._logo_label)
 
         # Left drag grip for easy repositioning
         self._grip = QLabel("⋮⋮", self)
@@ -315,10 +395,11 @@ class DockedKiCadMenuBar(QWidget):
         self._act_hotkeys.triggered.connect(self.hotkeySettingsRequested.emit)
         menu.addAction(self._act_hotkeys)
 
-        self._help_submenu, self._act_help_tpl, self._act_help_syn = build_help_submenu(
+        self._help_handles = build_help_submenu(
             menu,
             self.openTemplatesRequested.emit,
             self.openSyntaxHelpRequested.emit,
+            self.openAboutRequested.emit,
         )
 
         menu.addSeparator()
@@ -514,6 +595,7 @@ class DockedKiCadMenuBar(QWidget):
         hk_upd = format_hotkey_suffix("update_selected")
         hk_all = format_hotkey_suffix("recalc_all")
 
+        self._logo_label.setToolTip(f"KiCad SmartNote v{__version__}")
         self._grip.setToolTip(tr("dock.grip_tip"))
         self.set_schematic_label(self._schematic_label)
         self._act_add.setText(tr("menu.add_note", hk=hk_new))
@@ -531,7 +613,7 @@ class DockedKiCadMenuBar(QWidget):
         self._act_quit.setText(tr("menu.quit"))
         retranslate_bg_mode_submenu(self._bg_mode_actions)
         retranslate_language_submenu(self._lang_actions)
-        retranslate_help_submenu(self._help_submenu, self._act_help_tpl, self._act_help_syn)
+        retranslate_help_submenu(self._help_handles)
         self.set_language_checked(get_language_pref())
 
         self._btn_add.setText(tr("btn.add"))
@@ -618,6 +700,7 @@ class EditorIntegratedMenuBar(QWidget):
     exportNotesRequested = Signal()
     openTemplatesRequested = Signal()
     openSyntaxHelpRequested = Signal()
+    openAboutRequested = Signal()
     hotkeySettingsRequested = Signal()
     selectSchematicRequested = Signal()
     watchToggled = Signal(bool)
@@ -642,6 +725,19 @@ class EditorIntegratedMenuBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 3, 6, 3)
         layout.setSpacing(4)
+
+        # Leftmost brand logo
+        self._logo_label = QLabel(self)
+        self._logo_label.setObjectName("SnEditorBrandLogo")
+        self._logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._logo_label.setFixedSize(22, 22)
+        self._logo_label.setCursor(Qt.CursorShape.SizeAllCursor)
+        logo_pm = load_brand_logo_pixmap(20)
+        if logo_pm is not None:
+            self._logo_label.setPixmap(logo_pm)
+        else:
+            self._logo_label.setVisible(False)
+        layout.addWidget(self._logo_label)
 
         self._grip = QLabel("⋮⋮", self)
         self._grip.setObjectName("SnEditorDragGrip")
@@ -706,10 +802,11 @@ class EditorIntegratedMenuBar(QWidget):
         self._act_hotkeys.triggered.connect(self.hotkeySettingsRequested.emit)
         menu.addAction(self._act_hotkeys)
 
-        self._help_submenu, self._act_help_tpl, self._act_help_syn = build_help_submenu(
+        self._help_handles = build_help_submenu(
             menu,
             self.openTemplatesRequested.emit,
             self.openSyntaxHelpRequested.emit,
+            self.openAboutRequested.emit,
         )
 
         menu.addSeparator()
@@ -785,6 +882,7 @@ class EditorIntegratedMenuBar(QWidget):
         hk_all = format_hotkey_suffix("recalc_all")
 
         self.setToolTip(tr("editor_bar.header_tip"))
+        self._logo_label.setToolTip(f"KiCad SmartNote v{__version__}")
         self._grip.setToolTip(tr("editor_bar.grip_tip"))
         self.set_schematic_label(self._schematic_label)
         self._act_add.setText(tr("menu.add_note", hk=hk_new))
@@ -800,7 +898,7 @@ class EditorIntegratedMenuBar(QWidget):
         self._act_quit.setText(tr("menu.quit"))
         retranslate_bg_mode_submenu(self._bg_mode_actions)
         retranslate_language_submenu(self._lang_actions)
-        retranslate_help_submenu(self._help_submenu, self._act_help_tpl, self._act_help_syn)
+        retranslate_help_submenu(self._help_handles)
         self.set_language_checked(get_language_pref())
         tip_kwargs = {
             "btn.add_tip": {"hk": hk_new},
@@ -823,6 +921,10 @@ class EditorIntegratedMenuBar(QWidget):
                 QWidget#SnEditorHeaderBar {
                     background: #1e293b;
                     border-bottom: 1px solid #334155;
+                }
+                QLabel#SnEditorBrandLogo {
+                    background: transparent;
+                    padding: 0 1px 0 2px;
                 }
                 QLabel#SnEditorDragGrip {
                     color: #94a3b8;
@@ -874,6 +976,10 @@ class EditorIntegratedMenuBar(QWidget):
                 QWidget#SnEditorHeaderBar {
                     background: #e2e8f0;
                     border-bottom: 1px solid #cbd5e1;
+                }
+                QLabel#SnEditorBrandLogo {
+                    background: transparent;
+                    padding: 0 1px 0 2px;
                 }
                 QLabel#SnEditorDragGrip {
                     color: #64748b;

@@ -9,17 +9,17 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from kicad_bridge.clipboard_bridge import (
+from kicad_smartnote.kicad_bridge.clipboard_bridge import (
     format_smartnote_for_clipboard,
     parse_smartnote_from_sexpr,
 )
-from kicad_bridge.coord_mapper import resolve_schematic_from_kicad_title
-from kicad_bridge.sexpr_parser import (
+from kicad_smartnote.kicad_bridge.coord_mapper import resolve_schematic_from_kicad_title
+from kicad_smartnote.kicad_bridge.sexpr_parser import (
     SmartNoteMeta,
     create_minimal_png,
     embed_smartnote_meta,
 )
-from ui.docked_menubar import DockedKiCadMenuBar
+from kicad_smartnote.ui.docked_menubar import DockedKiCadMenuBar
 
 # Import installer directly from kicad_plugin/
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "kicad_plugin"
@@ -139,7 +139,7 @@ class TestSchematicTitleDiscovery:
         if sys.platform != "win32":
             pytest.skip("Windows-only SendInput struct check")
         import ctypes
-        from kicad_bridge.clipboard_bridge import _INPUT
+        from kicad_smartnote.kicad_bridge.clipboard_bridge import _INPUT
 
         expected = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
         assert ctypes.sizeof(_INPUT) == expected
@@ -209,7 +209,7 @@ class TestDockedMenuBarAndInstaller:
         import struct
         import zipfile
         from build_pcm_zip import build_pcm_zip
-        from kicad_bridge.sexpr_parser import iter_png_chunks
+        from kicad_smartnote.kicad_bridge.sexpr_parser import iter_png_chunks
 
         out_zip = tmp_path / "kicad-smartnote-test-pcm.zip"
         built = build_pcm_zip(output_zip=out_zip)
@@ -231,10 +231,10 @@ class TestDockedMenuBarAndInstaller:
             assert meta["identifier"] == "com.kicad.smartnote"
             assert meta["versions"][0]["kicad_version"] == "9.0"
 
-            # Verify 64x64 PCM icon PNG is valid
+            # Verify PCM icon PNG is valid (128x128 HiDPI icon in v0.4.3+)
             icon_chunks = iter_png_chunks(zf.read("resources/icon.png"), verify_crc=True)
             ihdr = [d for t, d in icon_chunks if t == b"IHDR"][0]
-            assert struct.unpack(">II", ihdr[:8]) == (64, 64)
+            assert struct.unpack(">II", ihdr[:8]) == (128, 128)
 
     def test_standalone_pcm_zip_packs_portable_bin_and_install_doc(self, tmp_path: Path) -> None:
         import zipfile
@@ -269,7 +269,7 @@ class TestUpdateAndPasteSync:
     def test_trigger_kicad_save_skips_clean_window_and_waits_for_mtime_on_dirty(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import kicad_bridge.clipboard_bridge as cb
+        import kicad_smartnote.kicad_bridge.clipboard_bridge as cb
 
         sch = tmp_path / "demo.kicad_sch"
         sch.write_text("(kicad_sch)", encoding="utf-8")
@@ -308,10 +308,10 @@ class TestUpdateAndPasteSync:
         self, tmp_path: Path
     ) -> None:
         from types import SimpleNamespace
-        from engine.evaluator import render_template
-        from kicad_bridge.file_watcher import RecalcSummary
-        from kicad_bridge.sexpr_parser import SchematicDocument, extract_smartnote_meta
-        from main import SmartNoteCompanion
+        from kicad_smartnote.engine.evaluator import render_template
+        from kicad_smartnote.kicad_bridge.file_watcher import RecalcSummary
+        from kicad_smartnote.kicad_bridge.sexpr_parser import SchematicDocument, extract_smartnote_meta
+        from kicad_smartnote.main import SmartNoteCompanion
 
         # Copy sample schematic and embed a SmartNote referencing R1
         fixture = Path(__file__).resolve().parent / "fixtures" / "sample.kicad_sch"
@@ -449,7 +449,7 @@ class TestUpdateAndPasteSync:
 
     def test_ipc_wake_and_idempotent_shutdown(self, tmp_path: Path) -> None:
         from PySide6.QtNetwork import QLocalServer
-        from main import SmartNoteCompanion, _send_wake_to_running_instance
+        from kicad_smartnote.main import SmartNoteCompanion, _send_wake_to_running_instance
 
         app = _ensure_app()
         server_name = f"SmartNoteTestIPC_{tmp_path.name}"
@@ -460,29 +460,36 @@ class TestUpdateAndPasteSync:
         try:
             sch_path = tmp_path / "demo.kicad_sch"
             sch_path.write_text("(kicad_sch)", encoding="utf-8")
-            import threading
+            import subprocess
 
-            result_holder: list[bool] = []
-            t = threading.Thread(
-                target=lambda: result_holder.append(
-                    _send_wake_to_running_instance(
-                        sch_path, server_name=server_name, timeout_ms=1000
-                    )
-                )
+            # Spawn a real child process to test genuine cross-process QLocalSocket IPC
+            # (avoids Qt thread-affinity quirks when running QLocalSocket in a Python thread).
+            src_dir = str(Path(__file__).resolve().parent.parent / "src")
+            child_code = (
+                "import sys; from pathlib import Path; "
+                f"sys.path.insert(0, {src_dir!r}); "
+                "from kicad_smartnote.main import _send_wake_to_running_instance; "
+                f"ok = _send_wake_to_running_instance(Path({str(sch_path)!r}), "
+                f"server_name={server_name!r}, timeout_ms=2000); "
+                "sys.exit(0 if ok else 2)"
             )
-            t.start()
-            if server.waitForNewConnection(1500):
-                sock = server.nextPendingConnection()
-                if sock is not None:
-                    if sock.bytesAvailable() > 0 or sock.waitForReadyRead(500):
-                        received.append(bytes(sock.readAll()).decode("utf-8"))
-                    sock.write(b"OK\n")
-                    sock.flush()
-                    sock.waitForBytesWritten(300)
-                    sock.disconnectFromServer()
-                    sock.deleteLater()
-            t.join(timeout=2.0)
-            assert result_holder == [True]
+            proc = subprocess.Popen([sys.executable, "-c", child_code])
+            try:
+                if server.waitForNewConnection(4000):
+                    sock = server.nextPendingConnection()
+                    if sock is not None:
+                        if sock.bytesAvailable() > 0 or sock.waitForReadyRead(1000):
+                            received.append(bytes(sock.readAll()).decode("utf-8"))
+                        sock.write(b"OK\n")
+                        sock.flush()
+                        sock.waitForBytesWritten(500)
+                        sock.disconnectFromServer()
+                        sock.deleteLater()
+                rc = proc.wait(timeout=5.0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            assert rc == 0
             assert len(received) == 1
             assert "demo.kicad_sch" in received[0]
         finally:
@@ -515,6 +522,8 @@ class TestUpdateAndPasteSync:
         comp._dock_bar = None
         comp._watcher = None
         comp._editor = None
+        comp._help_dialog = None
+        comp._hotkey_dialog = None
         comp._renderer = _DummyRenderer()  # type: ignore[assignment]
         comp._tray = None
         comp._app = _DummyApp()  # type: ignore[assignment]
@@ -523,5 +532,51 @@ class TestUpdateAndPasteSync:
         comp.shutdown()  # Second call (e.g. from app.aboutToQuit) must be a no-op
         assert released == 1
         assert closed_renderer == 1
+
+    def test_plugin_launcher_sanitizes_kicad_embedded_python_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import importlib.util
+        from kicad_smartnote.kicad_bridge.plugin_installer import install_kicad_plugin_files
+
+        dest = tmp_path / "kicad_smartnote"
+        install_kicad_plugin_files(target_dir=dest)
+        action_py = dest / "smartnote_action.py"
+        assert action_py.is_file()
+
+        spec = importlib.util.spec_from_file_location("test_smartnote_action", action_py)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        monkeypatch.setenv("PYTHONNOUSERSITE", "1")
+        monkeypatch.setenv("PYTHONHOME", r"D:\Program Files\KiCad\9.0\bin")
+        monkeypatch.setenv("PYTHONPATH", r"D:\Program Files\KiCad\9.0\bin\Lib")
+        monkeypatch.setenv("QT_PLUGIN_PATH", r"D:\Program Files\KiCad\9.0\plugins")
+        monkeypatch.setenv("VIRTUAL_ENV", r"C:\fake\venv")
+        monkeypatch.setenv("SMARTNOTE_KEEP_ME", "ok")
+
+        cleaned = mod._clean_subprocess_env()
+        assert "PYTHONNOUSERSITE" not in cleaned
+        assert "PYTHONHOME" not in cleaned
+        assert "PYTHONPATH" not in cleaned
+        assert "QT_PLUGIN_PATH" not in cleaned
+        assert "VIRTUAL_ENV" not in cleaned
+        assert cleaned.get("SMARTNOTE_KEEP_ME") == "ok"
+
+        cfg = json.loads((dest / "smartnote_runtime.json").read_text(encoding="utf-8"))
+        assert cfg["module"] == "kicad_smartnote"
+
+    def test_cli_doctor_and_module_entry(self, tmp_path: Path) -> None:
+        from kicad_smartnote.cli import main as cli_main
+
+        dest = tmp_path / "kicad_smartnote"
+        assert cli_main(["--install-plugin", "--plugin-dir", str(dest)]) == 0
+        assert (dest / "smartnote_action.py").is_file()
+        assert (dest / "icon.png").is_file()
+        assert cli_main(["--doctor", "--plugin-dir", str(dest)]) == 0
+        assert cli_main(["--uninstall-plugin", "--plugin-dir", str(dest)]) == 0
+        assert not dest.exists()
+
 
 

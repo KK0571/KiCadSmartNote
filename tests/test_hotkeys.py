@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hotkeys import (
+from kicad_smartnote.hotkeys import (
     DEFAULT_HOTKEYS,
     MOD_ALT,
     MOD_CONTROL,
@@ -90,7 +90,7 @@ class TestHotkeySettingsDialog:
         from PySide6.QtGui import QKeySequence
         from PySide6.QtWidgets import QApplication
 
-        from ui.hotkey_dialog import HotkeySettingsDialog
+        from kicad_smartnote.ui.hotkey_dialog import HotkeySettingsDialog
 
         app = QApplication.instance() or QApplication([])
         assert app is not None

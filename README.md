@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/KK0571/KiCadSmartNote/main/src/ui/assets/icon.png" width="96" height="96" alt="KiCad SmartNote Logo" />
+  <img src="https://raw.githubusercontent.com/KK0571/KiCadSmartNote/main/src/kicad_smartnote/ui/assets/icon.png" width="96" height="96" alt="KiCad SmartNote Logo" />
 </p>
 
 <h1 align="center">KiCad SmartNote</h1>
@@ -65,23 +65,31 @@ No Python, `uv`, or internet connection required. Download `kicad-smartnote-<ver
 
 See [INSTALL.md](INSTALL.md) for step-by-step installation and usage instructions (Chinese).
 
-### Option 2: Install via `pip` / `uv` (Windows / Linux / macOS)
+### Option 2: Install via `pip` / `pipx` / `uv` (Windows / Linux / macOS)
 
 ```bash
-pip install kicad-smartnote
-# or install directly from a release wheel / GitHub:
-pip install git+https://github.com/KK0571/KiCadSmartNote.git
+# Recommended isolated install (avoids PEP 668 on Ubuntu 24.04/macOS & global Qt conflicts)
+uv tool install kicad-smartnote
+# or with pipx:
+pipx install kicad-smartnote
+# or standard pip (inside a virtualenv or Windows Python 3.11+):
+python -m pip install kicad-smartnote
+
+# Register the toolbar launcher icon into KiCad's scripting/plugins directory
+kicad-smartnote --install-plugin
+# (Works even when Scripts/ is not on PATH:)
+python -m kicad_smartnote --install-plugin
+
+# Check environment, dependencies & KiCad plugin binding
+kicad-smartnote --doctor
 
 # Launch SmartNote Companion directly from terminal
 kicad-smartnote
-
-# (Optional) Register the SN launcher icon into KiCad's scripting/plugins directory
-kicad-smartnote --install-plugin
 # Remove the registered KiCad plugin later if needed:
 kicad-smartnote --uninstall-plugin
 ```
 
-> **Note on `pip` installation**: Standard Python `pip` packages do not modify KiCad's Plugin and Content Manager (PCM) directory during install, so a `pip`-installed `kicad-smartnote` will **not** appear under KiCad PCM's **Installed** tab. You can launch it directly via `kicad-smartnote`, or run `kicad-smartnote --install-plugin` once to register the toolbar icon in KiCad's `scripting/plugins/` directory. If you want it managed inside KiCad PCM, use **Option 1** (`.zip` installer).
+> **Note on `pip` installation**: Standard Python packages do not modify KiCad's Plugin and Content Manager (PCM) database during install, so a `pip`-installed `kicad-smartnote` will **not** appear under KiCad PCM's **Installed** tab. Run `kicad-smartnote --install-plugin` once to register the toolbar icon in KiCad's `scripting/plugins/` directory (supports Windows redirected Documents, Linux XDG + Flatpak, and macOS). If you want it managed inside KiCad PCM, use **Option 1** (`.zip` installer).
 
 ### Option 3: Run from Source (Developers)
 
@@ -101,29 +109,32 @@ uv sync --all-extras --all-groups
 
 ```powershell
 # Full mode (docked schematic menu bar + system tray + global hotkeys + file watcher)
-uv run python src/main.py
+uv run kicad-smartnote
 
 # Pre-bind a specific schematic on startup
-uv run python src/main.py --sch path/to/project.kicad_sch
+uv run kicad-smartnote --sch path/to/project.kicad_sch
 
 # System tray + hotkeys only (without the docked menu bar)
-uv run python src/main.py --no-dock
+uv run kicad-smartnote --no-dock
 ```
 
 #### 4. CLI Modes
 
 ```powershell
+# Environment & KiCad plugin diagnostics
+uv run kicad-smartnote --doctor
+
 # One-shot recalculate SmartNote cards in a schematic and exit
-uv run python src/main.py --recalc path/to/project.kicad_sch
+uv run kicad-smartnote --recalc path/to/project.kicad_sch
 
 # Force re-render all cards even when component values are unchanged
-uv run python src/main.py --recalc path/to/project.kicad_sch --force
+uv run kicad-smartnote --recalc path/to/project.kicad_sch --force
 
 # Headless watch-only daemon (auto-recalculate on KiCad Ctrl+S)
-uv run python src/main.py --watch-only path/to/project.kicad_sch
+uv run kicad-smartnote --watch-only path/to/project.kicad_sch
 
 # One-shot aggregate all project SmartNotes into <project_root>/<project>_DesignNotes.md
-uv run python src/main.py --export-notes path/to/project.kicad_sch
+uv run kicad-smartnote --export-notes path/to/project.kicad_sch
 ```
 
 ---

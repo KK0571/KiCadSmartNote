@@ -33,17 +33,24 @@ import uuid as uuid_lib
 from pathlib import Path
 from typing import Callable
 
-# Allow direct execution via `python src/main.py`, module import, or frozen PyInstaller exe
+# Allow direct execution via `python src/kicad_smartnote/main.py`, `python -m kicad_smartnote`, or frozen exe
 if getattr(sys, "frozen", False):
     _LOG_PATH = Path.home() / ".kicad_smartnote.log"
     _CRASH_LOG_PATH = Path.home() / ".kicad_smartnote_crash.log"
 else:
-    _SRC_DIR = Path(__file__).resolve().parent
+    _PKG_DIR = Path(__file__).resolve().parent
+    _SRC_DIR = _PKG_DIR.parent
     _REPO_ROOT = _SRC_DIR.parent
     if str(_SRC_DIR) not in sys.path:
         sys.path.insert(0, str(_SRC_DIR))
-    _LOG_PATH = _REPO_ROOT / "smartnote_runtime.log"
-    _CRASH_LOG_PATH = _REPO_ROOT / "smartnote_crash.log"
+    # Only write logs into repo root when running from a source checkout (`.../src/kicad_smartnote/main.py`);
+    # pip-installed wheels (`.../site-packages/kicad_smartnote/main.py`) always log to the user's home directory.
+    if _SRC_DIR.name == "src" and (_REPO_ROOT / "pyproject.toml").is_file():
+        _LOG_PATH = _REPO_ROOT / "smartnote_runtime.log"
+        _CRASH_LOG_PATH = _REPO_ROOT / "smartnote_crash.log"
+    else:
+        _LOG_PATH = Path.home() / ".kicad_smartnote.log"
+        _CRASH_LOG_PATH = Path.home() / ".kicad_smartnote_crash.log"
 
 _CRASH_LOG_FILE = None
 
@@ -101,12 +108,12 @@ from PySide6.QtWidgets import (  # noqa: E402
     QSystemTrayIcon,
 )
 
-from kicad_bridge.clipboard_bridge import (  # noqa: E402
+from kicad_smartnote.kicad_bridge.clipboard_bridge import (  # noqa: E402
     WindowsClipboardBridge,
     _set_clipboard_text_sync,
     format_smartnote_for_clipboard,
 )
-from kicad_bridge.coord_mapper import (  # noqa: E402
+from kicad_smartnote.kicad_bridge.coord_mapper import (  # noqa: E402
     ViewportTransform,
     bring_kicad_schematic_to_front,
     find_kicad_schematic_windows,
@@ -116,12 +123,12 @@ from kicad_bridge.coord_mapper import (  # noqa: E402
     is_point_in_kicad_canvas,
     resolve_schematic_from_kicad_title,
 )
-from kicad_bridge.file_watcher import (  # noqa: E402
+from kicad_smartnote.kicad_bridge.file_watcher import (  # noqa: E402
     RecalcSummary,
     SchematicWatcher,
     recalculate_schematic,
 )
-from kicad_bridge.markdown_sync import (  # noqa: E402
+from kicad_smartnote.kicad_bridge.markdown_sync import (  # noqa: E402
     MarkdownSyncResult,
     export_project_notes_markdown,
     export_schematic_notes_to_markdown,
@@ -131,7 +138,7 @@ from kicad_bridge.markdown_sync import (  # noqa: E402
     smartnotes_dir_for,
     write_note_markdown,
 )
-from hotkeys import (  # noqa: E402
+from kicad_smartnote.hotkeys import (  # noqa: E402
     format_hotkey_suffix,
     get_hotkey,
     get_hotkeys,
@@ -139,7 +146,7 @@ from hotkeys import (  # noqa: E402
     parse_hotkey_string,
     set_hotkeys,
 )
-from i18n import (  # noqa: E402
+from kicad_smartnote.i18n import (  # noqa: E402
     get_default_new_card_template,
     get_language,
     get_language_pref,
@@ -147,9 +154,9 @@ from i18n import (  # noqa: E402
     set_language,
     tr,
 )
-from kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, SchematicDocument, normalize_bg_mode  # noqa: E402
-from ui.card_renderer import CardRenderer  # noqa: E402
-from ui.docked_menubar import (  # noqa: E402
+from kicad_smartnote.kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, SchematicDocument, normalize_bg_mode  # noqa: E402
+from kicad_smartnote.ui.card_renderer import CardRenderer  # noqa: E402
+from kicad_smartnote.ui.docked_menubar import (  # noqa: E402
     DockedKiCadMenuBar,
     build_bg_mode_submenu,
     build_help_submenu,
@@ -158,9 +165,9 @@ from ui.docked_menubar import (  # noqa: E402
     retranslate_help_submenu,
     retranslate_language_submenu,
 )
-from ui.floating_editor import EditorCommitPayload, FloatingEditorWindow  # noqa: E402
-from ui.help_dialog import SmartNoteHelpDialog  # noqa: E402
-from ui.hotkey_dialog import HotkeySettingsDialog  # noqa: E402
+from kicad_smartnote.ui.floating_editor import EditorCommitPayload, FloatingEditorWindow  # noqa: E402
+from kicad_smartnote.ui.help_dialog import SmartNoteHelpDialog  # noqa: E402
+from kicad_smartnote.ui.hotkey_dialog import HotkeySettingsDialog  # noqa: E402
 
 # Win32 constants for global hotkeys and low-level mouse double-click hook
 WM_HOTKEY = 0x0312
@@ -227,7 +234,7 @@ def _open_local_path(path: Path) -> bool:
 
 def _create_tray_icon() -> QIcon:
     """Create the SmartNote tray icon from bundled `ui/assets/icon.png` with programmatic fallback."""
-    from kicad_bridge.plugin_installer import resolve_app_icon_path
+    from kicad_smartnote.kicad_bridge.plugin_installer import resolve_app_icon_path
 
     icon_path = resolve_app_icon_path()
     if icon_path is not None:
@@ -574,6 +581,7 @@ class SmartNoteCompanion(QObject):
             bar.exportNotesRequested.connect(self.export_project_notes)
             bar.openTemplatesRequested.connect(self.open_help_templates)
             bar.openSyntaxHelpRequested.connect(self.open_help_syntax)
+            bar.openAboutRequested.connect(self.open_help_about)
             bar.hotkeySettingsRequested.connect(self.open_hotkey_settings)
             bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
             bar.watchToggled.connect(self._on_watch_toggled)
@@ -648,6 +656,9 @@ class SmartNoteCompanion(QObject):
 
     def open_help_syntax(self) -> None:
         self._ensure_help_dialog().open_tab(1)
+
+    def open_help_about(self) -> None:
+        self._ensure_help_dialog().open_tab(4)
 
     def _on_help_insert_text(self, text: str) -> None:
         if self._editor is not None and self._editor.is_editing:
@@ -802,6 +813,7 @@ class SmartNoteCompanion(QObject):
         bar.exportNotesRequested.connect(self.export_project_notes)
         bar.openTemplatesRequested.connect(self.open_help_templates)
         bar.openSyntaxHelpRequested.connect(self.open_help_syntax)
+        bar.openAboutRequested.connect(self.open_help_about)
         bar.hotkeySettingsRequested.connect(self.open_hotkey_settings)
         bar.selectSchematicRequested.connect(self.choose_schematic_dialog)
         bar.watchToggled.connect(self._on_watch_toggled)
@@ -880,8 +892,11 @@ class SmartNoteCompanion(QObject):
         self._act_hotkeys.triggered.connect(self.open_hotkey_settings)
         menu.addAction(self._act_hotkeys)
 
-        self._tray_help_submenu, self._tray_act_help_tpl, self._tray_act_help_syn = (
-            build_help_submenu(menu, self.open_help_templates, self.open_help_syntax)
+        self._tray_help_handles = build_help_submenu(
+            menu,
+            self.open_help_templates,
+            self.open_help_syntax,
+            self.open_help_about,
         )
 
         menu.addSeparator()
@@ -917,9 +932,7 @@ class SmartNoteCompanion(QObject):
         self._act_quit.setText(tr("tray.quit"))
         retranslate_bg_mode_submenu(self._tray_bg_actions)
         retranslate_language_submenu(self._tray_lang_actions)
-        retranslate_help_submenu(
-            self._tray_help_submenu, self._tray_act_help_tpl, self._tray_act_help_syn
-        )
+        retranslate_help_submenu(self._tray_help_handles)
 
     def _setup_hotkeys(self) -> None:
         hf = WindowsHotkeyFilter(self._on_hotkey)
@@ -1770,75 +1783,29 @@ class SmartNoteCompanion(QObject):
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="kicad-smartnote",
-        description="KiCad 9/10 Parametric Calculation & Rich-Text Annotation Plugin Companion",
-    )
-    parser.add_argument(
-        "--sch",
-        type=Path,
-        default=None,
-        help="Path to the target .kicad_sch schematic file to monitor/edit.",
-    )
-    parser.add_argument(
-        "--recalc",
-        type=Path,
-        default=None,
-        metavar="SCH_PATH",
-        help="One-shot CLI mode: recalculate & re-render SmartNote cards in SCH_PATH and exit.",
-    )
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="With --recalc, re-render all SmartNote cards even if component values did not change.",
-    )
-    parser.add_argument(
-        "--watch-only",
-        type=Path,
-        default=None,
-        metavar="SCH_PATH",
-        help="Headless watcher mode: monitor SCH_PATH and auto-recalculate on every KiCad Ctrl+S.",
-    )
-    parser.add_argument(
-        "--export-notes",
-        type=Path,
-        default=None,
-        metavar="SCH_PATH",
-        help="One-shot CLI mode: aggregate all project SmartNotes into one root Markdown file and exit.",
-    )
-    parser.add_argument(
-        "--no-dock",
-        action="store_true",
-        help="Disable the docked CAD menu bar on KiCad Schematic Editor (use system tray + hotkeys only).",
-    )
-    parser.add_argument(
-        "--install-plugin",
-        action="store_true",
-        help="Register the KiCad ActionPlugin toolbar launcher into KiCad scripting/plugins and exit.",
-    )
-    parser.add_argument(
-        "--uninstall-plugin",
-        action="store_true",
-        help="Remove the KiCad ActionPlugin launcher registered by --install-plugin and exit.",
-    )
-    parser.add_argument(
-        "--kicad-version",
-        type=str,
-        default=None,
-        help="Target KiCad version (e.g. 9.0, 10.0) for --install-plugin / --uninstall-plugin.",
-    )
-    return parser
+    from kicad_smartnote.cli import build_cli_parser
+
+    return build_cli_parser()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    # Mode -1: Uninstall registered KiCad ActionPlugin launcher (no GUI needed)
-    if args.uninstall_plugin:
-        from kicad_bridge.plugin_installer import uninstall_kicad_plugin_files
+    # Mode -2: Environment & KiCad plugin diagnostics (pure stdlib, no GUI needed)
+    if args.doctor:
+        from kicad_smartnote.cli import run_doctor
 
-        removed = uninstall_kicad_plugin_files(kicad_version=args.kicad_version)
+        return run_doctor(kicad_version=args.kicad_version, plugin_dir=args.plugin_dir)
+
+    # Mode -1: Uninstall registered KiCad ActionPlugin launcher (pure stdlib, no GUI needed)
+    if args.uninstall_plugin:
+        from kicad_smartnote.kicad_bridge.plugin_installer import uninstall_kicad_plugin_files
+
+        removed = uninstall_kicad_plugin_files(
+            kicad_version=args.kicad_version,
+            target_dir=args.plugin_dir,
+        )
         if removed:
             for path in removed:
                 print(f"[SmartNote] Removed KiCad plugin: {path}")
@@ -1846,19 +1813,22 @@ def main(argv: list[str] | None = None) -> int:
             print("[SmartNote] No registered KiCad plugin found to remove.")
         return 0
 
+    # Mode -1b: Register KiCad ActionPlugin launcher (pure stdlib, no GUI needed!)
+    if args.install_plugin:
+        from kicad_smartnote.kicad_bridge.plugin_installer import install_kicad_plugin_files
+
+        installed = install_kicad_plugin_files(
+            kicad_version=args.kicad_version,
+            target_dir=args.plugin_dir,
+        )
+        for path in installed:
+            print(f"[SmartNote] Installed KiCad plugin -> {path}")
+        print("[SmartNote] Restart KiCad PCB Editor (or reload plugins) to see the SmartNote toolbar icon.")
+        return 0
+
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv if argv is None else ["kicad-smartnote", *argv])
     app.setQuitOnLastWindowClosed(False)
-
-    # Mode -1b: Register KiCad ActionPlugin launcher into KiCad scripting/plugins
-    if args.install_plugin:
-        from kicad_bridge.plugin_installer import install_kicad_plugin_files
-
-        installed = install_kicad_plugin_files(kicad_version=args.kicad_version)
-        for path in installed:
-            print(f"[SmartNote] Installed KiCad plugin -> {path}")
-        print("[SmartNote] Restart KiCad PCB Editor (or reload plugins) to see the SN toolbar icon.")
-        return 0
 
     # Mode 0: One-shot CLI export project notes summary
     if args.export_notes is not None:

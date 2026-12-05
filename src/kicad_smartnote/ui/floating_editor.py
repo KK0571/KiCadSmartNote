@@ -28,11 +28,11 @@ from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from engine.evaluator import ComponentInfo, render_template
-from i18n import get_editor_locale_dict
-from kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, normalize_bg_mode
-from ui.card_renderer import EDITOR_HTML_PATH
-from ui.docked_menubar import EditorIntegratedMenuBar
+from kicad_smartnote.engine.evaluator import ComponentInfo, render_template
+from kicad_smartnote.i18n import get_editor_locale_dict
+from kicad_smartnote.kicad_bridge.sexpr_parser import DEFAULT_BG_MODE, normalize_bg_mode
+from kicad_smartnote.ui.card_renderer import EDITOR_HTML_PATH
+from kicad_smartnote.ui.docked_menubar import EditorIntegratedMenuBar
 
 # Win32 non-client hit-test constants for native 8-way resizing on frameless windows
 _WM_NCHITTEST = 0x0084

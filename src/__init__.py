@@ -1,1 +1,0 @@
-"""KiCad SmartNote package root."""

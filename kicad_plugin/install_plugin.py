@@ -41,7 +41,7 @@ def install_kicad_plugin(
     """Install SmartNote ActionPlugin launcher into KiCad 9 scripting/plugins and generate `.bat`."""
     dest = target_dir or default_kicad_plugins_dir(kicad_version)
     py_exe, pyw_exe = resolve_venv_executables(REPO_ROOT)
-    main_py = REPO_ROOT / "src" / "main.py"
+    main_py = REPO_ROOT / "src" / "kicad_smartnote" / "main.py"
     bat_path = launcher_bat_path or (REPO_ROOT / "Start_KiCad_SmartNote.bat")
 
     runtime_cfg = {
@@ -54,7 +54,7 @@ def install_kicad_plugin(
     bat_content = (
         "@echo off\r\n"
         "REM Silent launcher for KiCad SmartNote Plugin Companion (Docked Menu + Tray + Hotkeys)\r\n"
-        'start "" "%~dp0.venv\\Scripts\\pythonw.exe" "%~dp0src\\main.py" %*\r\n'
+        'start "" "%~dp0.venv\\Scripts\\pythonw.exe" "%~dp0src\\kicad_smartnote\\main.py" %*\r\n'
     )
 
     if not dry_run:

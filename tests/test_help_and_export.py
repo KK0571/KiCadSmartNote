@@ -7,13 +7,13 @@ import struct
 import zlib
 from pathlib import Path
 
-from i18n import LANG_EN_US, LANG_ZH_CN, get_language_pref, set_language
-from kicad_bridge.markdown_sync import (
+from kicad_smartnote.i18n import LANG_EN_US, LANG_ZH_CN, get_language_pref, set_language
+from kicad_smartnote.kicad_bridge.markdown_sync import (
     export_project_notes_markdown,
     find_project_root,
     write_note_markdown,
 )
-from kicad_bridge.sexpr_parser import (
+from kicad_smartnote.kicad_bridge.sexpr_parser import (
     PNG_SIGNATURE,
     SchematicDocument,
     SmartNoteMeta,
@@ -127,7 +127,7 @@ class TestHelpDialog:
     def test_help_dialog_templates_signals_and_retranslation(self) -> None:
         from PySide6.QtWidgets import QApplication
 
-        from ui.help_dialog import FORMULA_TEMPLATES, SmartNoteHelpDialog
+        from kicad_smartnote.ui.help_dialog import FORMULA_TEMPLATES, SmartNoteHelpDialog
 
         app = QApplication.instance() or QApplication([])
         assert app is not None
@@ -157,6 +157,100 @@ class TestHelpDialog:
             dlg.retranslate_ui()
             assert "Help & Formula Templates" in dlg.windowTitle()
             assert dlg._btn_tpl_insert.text() == "Insert into Editor"
+            assert dlg._tabs.count() == 5
+            assert "Version & About" in dlg._tabs.tabText(4)
             dlg.close()
+        finally:
+            set_language(prev_pref, persist=False)
+
+    def test_about_tab_version_check_and_github_links(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from kicad_smartnote import GITHUB_REPO_URL, __version__
+        from kicad_smartnote.ui.help_dialog import (
+            SmartNoteHelpDialog,
+            is_newer_version,
+            parse_version_tuple,
+        )
+
+        assert parse_version_tuple("v0.5.0") == (0, 5, 0)
+        assert parse_version_tuple("0.5.1-rc1") == (0, 5, 1)
+        assert is_newer_version("v0.5.1", "0.5.0") is True
+        assert is_newer_version("v0.5.0", "0.5.0") is False
+        assert is_newer_version("v0.4.3", "0.5.0") is False
+
+        app = QApplication.instance() or QApplication([])
+        assert app is not None
+
+        prev_pref = get_language_pref()
+        try:
+            set_language(LANG_ZH_CN, persist=False)
+            dlg = SmartNoteHelpDialog()
+            assert dlg._tabs.count() == 5
+            assert f"v{__version__}" in dlg._about_ver_badge.text()
+            assert GITHUB_REPO_URL in dlg._about_v_repo.text()
+            assert GITHUB_REPO_URL in dlg._footer_repo_lbl.text()
+
+            # Simulate update check results without hitting network
+            dlg._on_update_check_finished(True, f"v{__version__}", GITHUB_REPO_URL)
+            assert "已是最新版本" in dlg._update_status_lbl.text()
+            assert not dlg._btn_download_release.isVisible()
+
+            dlg._on_update_check_finished(True, "v9.9.9", f"{GITHUB_REPO_URL}/releases/tag/v9.9.9")
+            assert "v9.9.9" in dlg._update_status_lbl.text()
+            assert not dlg._btn_download_release.isHidden()
+
+            dlg._on_update_check_finished(False, "offline", GITHUB_REPO_URL)
+            assert "offline" in dlg._update_status_lbl.text()
+            assert dlg._btn_download_release.isHidden()
+
+            # Retranslate preserves update status message in English
+            set_language(LANG_EN_US, persist=False)
+            dlg.retranslate_ui()
+            assert "Update check failed" in dlg._update_status_lbl.text()
+            dlg.close()
+        finally:
+            set_language(prev_pref, persist=False)
+
+    def test_menubars_have_leftmost_logo_and_help_about_github_actions(self, tmp_path: Path) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from kicad_smartnote import __version__
+        from kicad_smartnote.ui.docked_menubar import DockedKiCadMenuBar, EditorIntegratedMenuBar
+
+        app = QApplication.instance() or QApplication([])
+        assert app is not None
+
+        prev_pref = get_language_pref()
+        try:
+            set_language(LANG_ZH_CN, persist=False)
+            dock = DockedKiCadMenuBar(prefs_path=tmp_path / "dock.json")
+            editor_bar = EditorIntegratedMenuBar()
+
+            for bar in (dock, editor_bar):
+                # Brand logo must be the very leftmost widget in the menubar layout
+                first_widget = bar.layout().itemAt(0).widget()
+                assert first_widget is bar._logo_label
+                pm = bar._logo_label.pixmap()
+                assert pm is not None and not pm.isNull()
+                assert f"v{__version__}" in bar._logo_label.toolTip()
+
+                # Help submenu exposes Version/About and GitHub Repository items
+                assert f"v{__version__}" in bar._help_handles.act_about.text()
+                assert "GitHub" in bar._help_handles.act_github.text()
+
+                about_hits: list[bool] = []
+                bar.openAboutRequested.connect(lambda: about_hits.append(True))
+                bar._help_handles.act_about.trigger()
+                assert about_hits == [True]
+
+                set_language(LANG_EN_US, persist=False)
+                bar.retranslate_ui()
+                assert "Version & About" in bar._help_handles.act_about.text()
+                assert "GitHub Repository" in bar._help_handles.act_github.text()
+                set_language(LANG_ZH_CN, persist=False)
+
+            dock.close()
+            editor_bar.close()
         finally:
             set_language(prev_pref, persist=False)

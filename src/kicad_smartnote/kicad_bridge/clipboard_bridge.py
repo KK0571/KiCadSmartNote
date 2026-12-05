@@ -33,7 +33,7 @@ try:
 except ImportError:  # pragma: no cover
     HAS_WIN32_CLIPBOARD = False
 
-from kicad_bridge.sexpr_parser import (
+from kicad_smartnote.kicad_bridge.sexpr_parser import (
     SmartNoteImage,
     extract_smartnote_meta,
     format_image_sexpr,

@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 from PySide6.QtGui import QImage
 
-from engine.evaluator import ComponentInfo
-from kicad_bridge.sexpr_parser import (
+from kicad_smartnote.engine.evaluator import ComponentInfo
+from kicad_smartnote.kicad_bridge.sexpr_parser import (
     SchematicDocument,
     extract_smartnote_meta,
     iter_png_chunks,
 )
-from ui.card_renderer import (
+from kicad_smartnote.ui.card_renderer import (
     WEB_ASSETS_DIR,
     CardRenderer,
     compute_kicad_scale,

@@ -1,10 +1,11 @@
-"""Help, Formula Template Picker & Syntax Reference Dialog for KiCad SmartNote.
+"""Help, Formula Template Picker, Syntax Reference & Version/About Dialog for KiCad SmartNote.
 
-Provides an always-on-top, non-modal bilingual (zh_CN / en_US) reference window with 4 tabs:
+Provides an always-on-top, non-modal bilingual (zh_CN / en_US) reference window with 5 tabs:
   0. Formula Template Picker (common hardware engineering calculation templates)
   1. SmartNote Expressions & KiCad S-Expression Field Reference
   2. Markdown Syntax Examples
   3. LaTeX (KaTeX) Math Examples
+  4. Version & About (version info, online GitHub Releases update check, repository links)
 
 Users can insert any template or snippet directly into the active FloatingEditorWindow,
 create a new SmartNote card from a template, or copy it to the clipboard.
@@ -12,14 +13,22 @@ create a new SmartNote card from a template, or copy it to the clipboard.
 
 from __future__ import annotations
 
+import json
+import re
+import sys
+import threading
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -33,7 +42,62 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from i18n import LANG_ZH_CN, get_language, tr
+from kicad_smartnote import (
+    GITHUB_LATEST_RELEASE_API,
+    GITHUB_RELEASES_URL,
+    GITHUB_REPO_URL,
+    __version__,
+)
+from kicad_smartnote.i18n import LANG_ZH_CN, get_language, tr
+from kicad_smartnote.ui.docked_menubar import load_brand_logo_pixmap
+
+
+def parse_version_tuple(version_str: str) -> tuple[int, ...]:
+    """Parse a version tag like `'v0.5.1'` or `'0.5.0-rc1'` into a comparable int tuple."""
+    cleaned = str(version_str or "").strip().lstrip("vV")
+    nums = [int(m) for m in re.findall(r"\d+", cleaned.split("-", 1)[0])]
+    return tuple(nums) if nums else (0,)
+
+
+def is_newer_version(latest: str, current: str = __version__) -> bool:
+    """Return True if `latest` represents a strictly higher numeric version than `current`."""
+    lt = parse_version_tuple(latest)
+    ct = parse_version_tuple(current)
+    max_len = max(len(lt), len(ct))
+    lt_pad = lt + (0,) * (max_len - len(lt))
+    ct_pad = ct + (0,) * (max_len - len(ct))
+    return lt_pad > ct_pad
+
+
+def detect_install_mode_key() -> str:
+    """Return the i18n key describing how KiCad SmartNote is currently running."""
+    if getattr(sys, "frozen", False):
+        return "help.about_mode_frozen"
+    pkg_dir = Path(__file__).resolve().parent.parent
+    if any(part.lower() in ("site-packages", "dist-packages") for part in pkg_dir.parts):
+        return "help.about_mode_pip"
+    return "help.about_mode_source"
+
+
+def fetch_latest_github_release(
+    api_url: str = GITHUB_LATEST_RELEASE_API,
+    timeout: float = 6.0,
+) -> tuple[str, str]:
+    """Query GitHub Releases API and return `(tag_name, html_url)`."""
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"KiCad-SmartNote/{__version__}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    tag = str(payload.get("tag_name") or "").strip()
+    html_url = str(payload.get("html_url") or GITHUB_RELEASES_URL).strip()
+    if not tag:
+        raise ValueError("Empty tag_name in GitHub release response")
+    return tag, html_url
 
 
 @dataclass(frozen=True)
@@ -326,17 +390,26 @@ class SmartNoteHelpDialog(QDialog):
 
     insertTextRequested = Signal(str)
     newCardRequested = Signal(str, str)  # (suggested_name, markdown_source)
+    _updateCheckFinished = Signal(bool, str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._update_check_state: tuple[str, dict[str, str]] | None = None
+        self._latest_release_url: str = GITHUB_RELEASES_URL
+        self._update_check_in_progress: bool = False
+
         self.setObjectName("SmartNoteHelpDialog")
         self.setWindowFlags(
             Qt.WindowType.Window
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowCloseButtonHint
         )
-        self.resize(780, 540)
+        self.resize(820, 560)
         self.setMinimumSize(640, 440)
+        win_pm = load_brand_logo_pixmap(32)
+        if win_pm is not None:
+            self.setWindowIcon(QIcon(win_pm))
+        self._updateCheckFinished.connect(self._on_update_check_finished)
 
         self.setStyleSheet(
             """
@@ -431,11 +504,21 @@ class SmartNoteHelpDialog(QDialog):
         self._tabs.addTab(self._md_container, "")
         self._tabs.addTab(self._latex_container, "")
 
-        # Bottom status + close bar
+        # Tab 4: Version & About
+        self._tab_about = self._build_about_tab()
+        self._tabs.addTab(self._tab_about, "")
+
+        # Bottom status + repo link + close bar
         footer = QHBoxLayout()
         self._status_lbl = QLabel("", self)
         self._status_lbl.setStyleSheet("color: #15803d; font-weight: 600;")
         footer.addWidget(self._status_lbl, 1)
+
+        self._footer_repo_lbl = QLabel("", self)
+        self._footer_repo_lbl.setOpenExternalLinks(True)
+        self._footer_repo_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self._footer_repo_lbl.setStyleSheet("color: #475569; font-size: 11.5px; padding-right: 8px;")
+        footer.addWidget(self._footer_repo_lbl)
 
         self._btn_close = QPushButton("", self)
         self._btn_close.clicked.connect(self.close)
@@ -573,6 +656,212 @@ class SmartNoteHelpDialog(QDialog):
         scroll.setWidget(inner)
         vbox.addWidget(scroll, 1)
 
+    def _build_about_tab(self) -> QWidget:
+        page = QWidget(self)
+        vbox = QVBoxLayout(page)
+        vbox.setContentsMargins(16, 16, 16, 16)
+        vbox.setSpacing(12)
+
+        # Brand hero card
+        hero = QFrame(page)
+        hero.setObjectName("SnAboutHero")
+        hero.setStyleSheet(
+            "QFrame#SnAboutHero { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; }"
+        )
+        hbox = QHBoxLayout(hero)
+        hbox.setContentsMargins(16, 14, 16, 14)
+        hbox.setSpacing(14)
+
+        self._about_logo_lbl = QLabel(hero)
+        self._about_logo_lbl.setFixedSize(56, 56)
+        self._about_logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        about_pm = load_brand_logo_pixmap(52)
+        if about_pm is not None:
+            self._about_logo_lbl.setPixmap(about_pm)
+        hbox.addWidget(self._about_logo_lbl)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(4)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        self._about_title_lbl = QLabel("KiCad SmartNote", hero)
+        self._about_title_lbl.setStyleSheet("font-size: 18px; font-weight: 700; color: #0f172a;")
+        title_row.addWidget(self._about_title_lbl)
+
+        self._about_ver_badge = QLabel(f"v{__version__}", hero)
+        self._about_ver_badge.setStyleSheet(
+            "background: #1e3a8a; color: #ffffff; border-radius: 10px; "
+            "padding: 2px 9px; font-size: 11.5px; font-weight: 700;"
+        )
+        title_row.addWidget(self._about_ver_badge)
+        title_row.addStretch(1)
+        title_col.addLayout(title_row)
+
+        self._about_tagline_lbl = QLabel("", hero)
+        self._about_tagline_lbl.setWordWrap(True)
+        self._about_tagline_lbl.setStyleSheet("color: #475569; font-size: 12px;")
+        title_col.addWidget(self._about_tagline_lbl)
+        hbox.addLayout(title_col, 1)
+        vbox.addWidget(hero)
+
+        # Runtime & Repository metadata card
+        info_card = QFrame(page)
+        info_card.setObjectName("SnAboutInfo")
+        info_card.setStyleSheet(
+            "QFrame#SnAboutInfo { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; }"
+        )
+        grid = QGridLayout(info_card)
+        grid.setContentsMargins(16, 12, 16, 12)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(8)
+
+        label_style = "color: #475569; font-weight: 600;"
+        val_style = "color: #0f172a; font-family: 'Consolas', 'Segoe UI', monospace;"
+
+        self._about_k_ver = QLabel("", info_card)
+        self._about_k_ver.setStyleSheet(label_style)
+        self._about_v_ver = QLabel(f"v{__version__}", info_card)
+        self._about_v_ver.setStyleSheet(val_style)
+        self._about_v_ver.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        grid.addWidget(self._about_k_ver, 0, 0)
+        grid.addWidget(self._about_v_ver, 0, 1)
+
+        self._about_k_py = QLabel("", info_card)
+        self._about_k_py.setStyleSheet(label_style)
+        py_ver = f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        self._about_v_py = QLabel(py_ver, info_card)
+        self._about_v_py.setStyleSheet(val_style)
+        self._about_v_py.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        grid.addWidget(self._about_k_py, 1, 0)
+        grid.addWidget(self._about_v_py, 1, 1)
+
+        self._about_k_mode = QLabel("", info_card)
+        self._about_k_mode.setStyleSheet(label_style)
+        self._about_v_mode = QLabel("", info_card)
+        self._about_v_mode.setStyleSheet("color: #0f172a;")
+        grid.addWidget(self._about_k_mode, 2, 0)
+        grid.addWidget(self._about_v_mode, 2, 1)
+
+        self._about_k_repo = QLabel("", info_card)
+        self._about_k_repo.setStyleSheet(label_style)
+        self._about_v_repo = QLabel(
+            f'<a href="{GITHUB_REPO_URL}" style="color: #1d4ed8; text-decoration: none;">{GITHUB_REPO_URL}</a>',
+            info_card,
+        )
+        self._about_v_repo.setOpenExternalLinks(True)
+        self._about_v_repo.setTextFormat(Qt.TextFormat.RichText)
+        grid.addWidget(self._about_k_repo, 3, 0)
+        grid.addWidget(self._about_v_repo, 3, 1)
+
+        self._about_k_lic = QLabel("", info_card)
+        self._about_k_lic.setStyleSheet(label_style)
+        self._about_v_lic = QLabel("MIT License", info_card)
+        self._about_v_lic.setStyleSheet("color: #0f172a;")
+        grid.addWidget(self._about_k_lic, 4, 0)
+        grid.addWidget(self._about_v_lic, 4, 1)
+
+        grid.setColumnStretch(1, 1)
+        vbox.addWidget(info_card)
+
+        # Update check action row + live status
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self._btn_check_update = QPushButton("", page)
+        self._btn_check_update.setObjectName("SnPrimaryBtn")
+        self._btn_check_update.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_check_update.clicked.connect(self.check_for_updates)
+        btn_row.addWidget(self._btn_check_update)
+
+        self._btn_open_github = QPushButton("", page)
+        self._btn_open_github.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_open_github.clicked.connect(
+            lambda checked=False: QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL))
+        )
+        btn_row.addWidget(self._btn_open_github)
+
+        self._btn_open_releases = QPushButton("", page)
+        self._btn_open_releases.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_open_releases.clicked.connect(
+            lambda checked=False: QDesktopServices.openUrl(QUrl(GITHUB_RELEASES_URL))
+        )
+        btn_row.addWidget(self._btn_open_releases)
+
+        self._btn_download_release = QPushButton("", page)
+        self._btn_download_release.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_download_release.setVisible(False)
+        self._btn_download_release.clicked.connect(
+            lambda checked=False: QDesktopServices.openUrl(QUrl(self._latest_release_url))
+        )
+        btn_row.addWidget(self._btn_download_release)
+        btn_row.addStretch(1)
+        vbox.addLayout(btn_row)
+
+        self._update_status_lbl = QLabel("", page)
+        self._update_status_lbl.setWordWrap(True)
+        self._update_status_lbl.setStyleSheet("color: #475569; font-weight: 600; padding-top: 2px;")
+        vbox.addWidget(self._update_status_lbl)
+
+        vbox.addStretch(1)
+        return page
+
+    def check_for_updates(self) -> None:
+        """Query GitHub Releases asynchronously without blocking the Qt UI thread."""
+        if self._update_check_in_progress:
+            return
+        self._update_check_in_progress = True
+        self._btn_check_update.setEnabled(False)
+        self._btn_download_release.setVisible(False)
+        self._update_check_state = ("help.about_checking", {})
+        self._render_update_status()
+
+        def _worker() -> None:
+            try:
+                tag, html_url = fetch_latest_github_release()
+                self._updateCheckFinished.emit(True, tag, html_url)
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+                self._updateCheckFinished.emit(False, str(exc), GITHUB_RELEASES_URL)
+            except Exception as exc:
+                self._updateCheckFinished.emit(False, str(exc), GITHUB_RELEASES_URL)
+
+        threading.Thread(target=_worker, daemon=True, name="SmartNoteUpdateCheck").start()
+
+    def _on_update_check_finished(self, ok: bool, payload: str, release_url: str) -> None:
+        self._update_check_in_progress = False
+        self._btn_check_update.setEnabled(True)
+        if not ok:
+            self._btn_download_release.setVisible(False)
+            self._update_check_state = ("help.about_check_failed", {"error": payload})
+        elif is_newer_version(payload, __version__):
+            self._latest_release_url = release_url or GITHUB_RELEASES_URL
+            self._btn_download_release.setVisible(True)
+            self._update_check_state = (
+                "help.about_update_available",
+                {"latest": payload, "current": __version__},
+            )
+        else:
+            self._btn_download_release.setVisible(False)
+            self._update_check_state = (
+                "help.about_up_to_date",
+                {"current": __version__},
+            )
+        self._render_update_status()
+
+    def _render_update_status(self) -> None:
+        if self._update_check_state is None:
+            self._update_status_lbl.setText("")
+            return
+        key, kwargs = self._update_check_state
+        color = "#475569"
+        if key == "help.about_up_to_date":
+            color = "#15803d"
+        elif key == "help.about_update_available":
+            color = "#1d4ed8"
+        elif key == "help.about_check_failed":
+            color = "#b45309"
+        self._update_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600; padding-top: 2px;")
+        self._update_status_lbl.setText(tr(key, **kwargs))
+
     def _current_template(self) -> FormulaTemplate:
         idx = self._tpl_list.currentRow()
         if idx < 0 or idx >= len(FORMULA_TEMPLATES):
@@ -632,12 +921,32 @@ class SmartNoteHelpDialog(QDialog):
         self._tabs.setTabText(1, tr("help.tab_expr"))
         self._tabs.setTabText(2, tr("help.tab_markdown"))
         self._tabs.setTabText(3, tr("help.tab_latex"))
+        self._tabs.setTabText(4, tr("help.tab_about"))
 
         self._tpl_hint.setText(tr("help.templates_hint"))
         self._btn_tpl_insert.setText(tr("help.insert_btn"))
         self._btn_tpl_new.setText(tr("help.new_card_btn"))
         self._btn_tpl_copy.setText(tr("help.copy_btn"))
         self._btn_close.setText(tr("help.close_btn"))
+
+        # About & Version tab
+        self._about_tagline_lbl.setText(tr("help.about_tagline"))
+        self._about_k_ver.setText(tr("help.about_version_label"))
+        self._about_k_py.setText(tr("help.about_python_label"))
+        self._about_k_mode.setText(tr("help.about_mode_label"))
+        self._about_v_mode.setText(tr(detect_install_mode_key()))
+        self._about_k_repo.setText(tr("help.about_repo_label"))
+        self._about_k_lic.setText(tr("help.about_license_label"))
+        self._btn_check_update.setText(tr("help.about_check_btn"))
+        self._btn_open_github.setText(tr("help.about_open_github"))
+        self._btn_open_releases.setText(tr("help.about_open_releases"))
+        self._btn_download_release.setText(tr("help.about_download_release"))
+        self._render_update_status()
+
+        footer_link_text = tr("help.footer_repo_link", version=__version__)
+        self._footer_repo_lbl.setText(
+            f'<a href="{GITHUB_REPO_URL}" style="color: #1d4ed8; text-decoration: none;">{footer_link_text}</a>'
+        )
 
         is_zh = get_language() == LANG_ZH_CN
         prev_row = max(0, self._tpl_list.currentRow())

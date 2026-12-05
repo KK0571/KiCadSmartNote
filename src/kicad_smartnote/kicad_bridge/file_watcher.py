@@ -22,14 +22,14 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
-from engine.evaluator import ComponentInfo, render_template
-from kicad_bridge.markdown_sync import (
+from kicad_smartnote.engine.evaluator import ComponentInfo, render_template
+from kicad_smartnote.kicad_bridge.markdown_sync import (
     SMARTNOTES_DIR_NAME,
     MarkdownSyncResult,
     smartnotes_dir_for,
     sync_markdown_to_schematic,
 )
-from kicad_bridge.sexpr_parser import SchematicDocument, SmartNoteImage
+from kicad_smartnote.kicad_bridge.sexpr_parser import SchematicDocument, SmartNoteImage
 
 
 @dataclass

@@ -49,7 +49,13 @@ jobs:
           tests/test_i18n.py
           tests/test_hotkeys.py
           tests/test_help_and_export.py
+          tests/test_plugin_workflows.py
 
-      - name: Verify PyPI wheel & sdist build
+      - name: Verify CLI doctor and PyPI wheel & sdist build
         if: runner.os == 'Linux'
-        run: uv build
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          uv run python -m kicad_smartnote --version
+          uv run python -m kicad_smartnote --doctor
+          uv build

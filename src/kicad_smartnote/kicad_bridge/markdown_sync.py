@@ -34,8 +34,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from engine.evaluator import ComponentInfo, TemplateResult, render_template
-from kicad_bridge.sexpr_parser import (
+from kicad_smartnote.engine.evaluator import ComponentInfo, TemplateResult, render_template
+from kicad_smartnote.kicad_bridge.sexpr_parser import (
     DEFAULT_BG_MODE,
     SchematicDocument,
     SmartNoteMeta,

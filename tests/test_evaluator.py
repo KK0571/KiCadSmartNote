@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.evaluator import ComponentInfo, evaluate_expression, render_template
-from engine.unit_lexer import (
+from kicad_smartnote.engine.evaluator import ComponentInfo, evaluate_expression, render_template
+from kicad_smartnote.engine.unit_lexer import (
     infer_unit_from_ref,
     normalize_unit_name,
     parse_engineering_value,

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/KK0571/KiCadSmartNote/main/src/ui/assets/icon.png" width="96" height="96" alt="KiCad SmartNote Logo" />
+  <img src="https://raw.githubusercontent.com/KK0571/KiCadSmartNote/main/src/kicad_smartnote/ui/assets/icon.png" width="96" height="96" alt="KiCad SmartNote Logo" />
 </p>
 
 <h1 align="center">KiCad SmartNote</h1>
@@ -65,23 +65,31 @@
 
 详细图文步骤与快捷键说明见 [INSTALL.md](INSTALL.md)。
 
-### 方式二：通过 `pip` 安装（Windows / Linux / macOS）
+### 方式二：通过 `pip` / `pipx` / `uv` 安装（Windows / Linux / macOS）
 
 ```bash
-pip install kicad-smartnote
-# 或直接从 Release wheel / GitHub 安装：
-pip install git+https://github.com/KK0571/KiCadSmartNote.git
+# 推荐：独立沙箱安装（自动避开 Ubuntu 24.04/macOS 的 PEP 668 限制与全局 Qt 冲突）
+uv tool install kicad-smartnote
+# 或使用 pipx：
+pipx install kicad-smartnote
+# 或标准 pip（在虚拟环境或 Windows Python 3.11+ 下）：
+python -m pip install kicad-smartnote
+
+# 一键将工具栏图标注册到 KiCad 的 scripting/plugins 目录
+kicad-smartnote --install-plugin
+# （即使 Scripts 不在 PATH 中也能用模块方式运行：）
+python -m kicad_smartnote --install-plugin
+
+# 运行环境、依赖与 KiCad 插件注册一键自检
+kicad-smartnote --doctor
 
 # 直接从命令行启动伴侣进程
 kicad-smartnote
-
-# （可选）一键将 SN 图标启动器注册到 KiCad 的 scripting/plugins 目录
-kicad-smartnote --install-plugin
 # 如需卸载已注册的插件：
 kicad-smartnote --uninstall-plugin
 ```
 
-> **提示**：由于 Python `pip` 安全规范不会在安装阶段写入 KiCad 扩展目录，通过 `pip install kicad-smartnote` 安装后**不会出现在 KiCad 插件管理器（PCM）的「已安装」列表中**。你可以直接命令行运行 `kicad-smartnote` 启动，或执行一次 `kicad-smartnote --install-plugin` 将工具栏 `SN` 图标注册到 KiCad 本地插件目录；如果希望在 KiCad 插件管理器中统一管理，请使用**方式一（PCM `.zip` 安装包）**。
+> **提示**：由于 Python 包安装规范不会在 `pip install` 阶段写入 KiCad 扩展目录，通过 `pip` 安装后**不会出现在 KiCad 插件管理器（PCM）的「已安装」列表中**。执行一次 `kicad-smartnote --install-plugin` 即可将图标注册到 KiCad 的 `scripting/plugins/` 目录（自动适配 Windows 重定向「我的文档」、Linux 原生与 Flatpak 及 macOS）；如果希望在 KiCad 插件管理器中统一管理，请使用**方式一（PCM `.zip` 安装包）**。
 
 ### 方式三：源码运行（开发者）
 
@@ -101,29 +109,32 @@ uv sync --all-extras --all-groups
 
 ```powershell
 # 启动完整模式（原理图吸附菜单条 + 系统托盘 + 全局快捷键 + 自动监听）
-uv run python src/main.py
+uv run kicad-smartnote
 
 # 指定初始绑定的原理图
-uv run python src/main.py --sch path/to/project.kicad_sch
+uv run kicad-smartnote --sch path/to/project.kicad_sch
 
 # 仅使用系统托盘与快捷键（不显示顶部吸附菜单条）
-uv run python src/main.py --no-dock
+uv run kicad-smartnote --no-dock
 ```
 
 #### 4. CLI 命令行模式
 
 ```powershell
+# 运行环境与 KiCad 插件状态自检
+uv run kicad-smartnote --doctor
+
 # 单次重算指定原理图中的 SmartNote 卡片并退出
-uv run python src/main.py --recalc path/to/project.kicad_sch
+uv run kicad-smartnote --recalc path/to/project.kicad_sch
 
 # 强制重算全部卡片（即使元件参数未变化）
-uv run python src/main.py --recalc path/to/project.kicad_sch --force
+uv run kicad-smartnote --recalc path/to/project.kicad_sch --force
 
 # 无头后台监听模式（仅监听 Ctrl+S 自动重算，无托盘/菜单条）
-uv run python src/main.py --watch-only path/to/project.kicad_sch
+uv run kicad-smartnote --watch-only path/to/project.kicad_sch
 
 # 一键汇总整个工程的 SmartNote 到项目根目录 <项目名>_DesignNotes.md 并退出
-uv run python src/main.py --export-notes path/to/project.kicad_sch
+uv run kicad-smartnote --export-notes path/to/project.kicad_sch
 ```
 
 ---

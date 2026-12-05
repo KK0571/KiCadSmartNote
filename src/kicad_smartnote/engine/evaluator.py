@@ -25,7 +25,7 @@ from typing import Any, Mapping
 
 import pint
 
-from engine.unit_lexer import (
+from kicad_smartnote.engine.unit_lexer import (
     ParsedValue,
     normalize_unit_name,
     parse_engineering_value,

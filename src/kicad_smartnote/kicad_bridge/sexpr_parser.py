@@ -27,7 +27,7 @@ from typing import Any
 
 import sexpdata
 
-from engine.evaluator import ComponentInfo
+from kicad_smartnote.engine.evaluator import ComponentInfo
 
 # ---------------------------------------------------------------------------
 # PNG `tEXt` Metadata Chunk Codec (pure stdlib, lossless on image pixel data)

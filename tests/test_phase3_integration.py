@@ -10,8 +10,8 @@ import pytest
 from PySide6.QtCore import QEvent, QEventLoop, QPointF, QTimer, Qt
 from PySide6.QtGui import QMouseEvent
 
-from engine.evaluator import ComponentInfo
-from kicad_bridge.coord_mapper import (
+from kicad_smartnote.engine.evaluator import ComponentInfo
+from kicad_smartnote.kicad_bridge.coord_mapper import (
     ViewportTransform,
     WindowRect,
     find_nearest_note_mm,
@@ -19,17 +19,17 @@ from kicad_bridge.coord_mapper import (
     is_kicad_schematic_title,
     note_bounding_box_mm,
 )
-from kicad_bridge.file_watcher import RecalcSummary, SchematicWatcher, recalculate_schematic
-from kicad_bridge.sexpr_parser import (
+from kicad_smartnote.kicad_bridge.file_watcher import RecalcSummary, SchematicWatcher, recalculate_schematic
+from kicad_smartnote.kicad_bridge.sexpr_parser import (
     SchematicDocument,
     SmartNoteImage,
     SmartNoteMeta,
     create_minimal_png,
     embed_smartnote_meta,
 )
-from main import build_arg_parser
-from ui.card_renderer import CardRenderer
-from ui.floating_editor import EditorCommitPayload, FloatingEditorWindow
+from kicad_smartnote.main import build_arg_parser
+from kicad_smartnote.ui.card_renderer import CardRenderer
+from kicad_smartnote.ui.floating_editor import EditorCommitPayload, FloatingEditorWindow
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SAMPLE_SCH = FIXTURES_DIR / "sample.kicad_sch"
@@ -366,7 +366,7 @@ class TestFloatingEditorAndCli:
         renderer: CardRenderer,  # ensures QApplication is initialized
         tmp_path: Path,
     ) -> None:
-        from ui.docked_menubar import DockedKiCadMenuBar
+        from kicad_smartnote.ui.docked_menubar import DockedKiCadMenuBar
 
         dock = DockedKiCadMenuBar(prefs_path=tmp_path / "dock.json")
         editor = FloatingEditorWindow()
@@ -387,7 +387,7 @@ class TestFloatingEditorAndCli:
             assert dock.is_suspended is True
             assert vis_events[-1] is True
             # Default background mode is translucent (半透明浅底), switchable live via menu
-            from i18n import tr
+            from kicad_smartnote.i18n import tr
 
             assert editor._run_js("document.getElementById('sn-preview-card').dataset.bg") == "translucent"
             assert editor._run_js("document.getElementById('sn-bg-toggle').textContent") == tr("web.bg_translucent")
