@@ -32,3 +32,9 @@ Start_KiCad_SmartNote.bat
 tests/rectifier/rectifier.kicad_pro
 tests/rectifier/#auto_saved_files#
 tests/rectifier/_autosave-rectifier.kicad_pcb
+
+# Local design docs, PRD, copyright registration & unpublished paper drafts (keep private)
+docs/DESIGN.md
+docs/copyright/
+docs/paper/
+*PRD*.md
