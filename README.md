@@ -5,7 +5,7 @@
 <h1 align="center">KiCad SmartNote</h1>
 
 <p align="center">
-  <strong>English</strong> | <a href="README-CN.md">简体中文</a>
+  <strong>English</strong> | <a href="README-CN.md">简体中文</a> | <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
@@ -16,6 +16,27 @@
 
 A parametric engineering calculation and rich-text annotation plugin system for **KiCad 9 / 10**.  
 Write **Markdown, GFM engineering tables, LaTeX math (offline KaTeX), and live dimensional component calculations** directly inside your schematics. Both the rendered **4x (384 DPI) PNG** and its editable source metadata are stored losslessly inside the PNG `tEXt` chunk—**zero mandatory sidecar files, 100% offline, and natively compatible with KiCad save/undo, Git version control, and ERC**.
+
+---
+
+## Table of Contents
+
+- [Screenshots](#screenshots)
+- [Key Features](#key-features)
+- [Quick Start](#quick-start)
+  - [Option 1: Standalone PCM Installer (Windows & Linux, Recommended)](#option-1-standalone-pcm-installer-windows--linux-recommended)
+  - [Option 2: Install via `pip` / `pipx` / `uv` (Windows / Linux / macOS)](#option-2-install-via-pip--pipx--uv-windows--linux--macos)
+  - [Option 3: Run from Source (Developers)](#option-3-run-from-source-developers)
+- [Schematic Controls & Hotkeys](#schematic-controls--hotkeys)
+- [Formula & Template Syntax Reference](#formula--template-syntax-reference)
+- [Development, Testing & Packaging](#development-testing--packaging)
+  - [Run Tests](#run-tests)
+  - [Install Dev Plugin into KiCad](#install-dev-plugin-into-kicad)
+  - [Build KiCad PCM Packages](#build-kicad-pcm-packages)
+- [Project Structure](#project-structure)
+- [Logs & Troubleshooting](#logs--troubleshooting)
+- [Development Note](#development-note)
+- [License](#license)
 
 ---
 
@@ -90,6 +111,8 @@ kicad-smartnote --uninstall-plugin
 ```
 
 > **Note on `pip` installation**: Standard Python packages do not modify KiCad's Plugin and Content Manager (PCM) database during install, so a `pip`-installed `kicad-smartnote` will **not** appear under KiCad PCM's **Installed** tab. Run `kicad-smartnote --install-plugin` once to register the toolbar icon in KiCad's `scripting/plugins/` directory (supports Windows redirected Documents, Linux XDG + Flatpak, and macOS). If you want it managed inside KiCad PCM, use **Option 1** (`.zip` installer).
+>
+> **Arch Linux / distro packaging note**: On Arch Linux, `pyside6` treats Qt WebEngine as an optional dependency—ensure `qt6-webengine` is installed (`sudo pacman -S pyside6 qt6-webengine`). In headless chroot/CI test environments, `tests/conftest.py` automatically enables `QT_QPA_PLATFORM=offscreen` when no display is present.
 
 ### Option 3: Run from Source (Developers)
 
@@ -217,9 +240,12 @@ Standalone build outputs in `dist/`:
 
 ```text
 KiCadSmartNote/
-├── src/
-│   ├── main.py                      # Entry point (docked bar, tray, hotkeys, CLI, IPC)
+├── src/kicad_smartnote/
+│   ├── __main__.py                  # `python -m kicad_smartnote` entry point
+│   ├── cli.py                       # Pure-stdlib CLI (`--doctor`, `--install-plugin`, etc.)
+│   ├── main.py                      # Companion app (docked bar, tray, hotkeys, CLI, IPC)
 │   ├── i18n.py                      # Bilingual (zh_CN / en_US) localization & system auto-detect
+│   ├── hotkeys.py                   # Customizable global hotkey persistence & parsing
 │   ├── engine/
 │   │   ├── unit_lexer.py            # Electronics value lexer & SI unit normalizer
 │   │   └── evaluator.py             # Pint-powered safe AST evaluator & filter pipeline
@@ -228,12 +254,15 @@ KiCadSmartNote/
 │   │   ├── clipboard_bridge.py      # Win32 clipboard S-Expression bridge & live paste
 │   │   ├── coord_mapper.py          # KiCad window tracking & active schematic auto-binding
 │   │   ├── file_watcher.py          # watchdog save monitor & incremental recalculation
-│   │   └── markdown_sync.py         # Bidirectional <project>/smartnotes/*.md sync
+│   │   ├── markdown_sync.py         # Bidirectional <project>/smartnotes/*.md sync
+│   │   └── plugin_installer.py      # Cross-platform KiCad ActionPlugin installer
 │   └── ui/
 │       ├── card_renderer.py         # Offline QtWebEngine 4x (384 DPI) PNG card renderer
 │       ├── floating_editor.py       # Movable & resizable frameless floating editor
 │       ├── docked_menubar.py        # Draggable KiCad schematic docked menu bar
-│       ├── help_dialog.py           # Formula template picker & Markdown/LaTeX/Expr syntax guide
+│       ├── help_dialog.py           # Formula templates, syntax guide & Version/About check
+│       ├── hotkey_dialog.py         # Global hotkey configuration dialog
+│       ├── assets/                  # Bundled brand logo & pre-rendered PNG icons
 │       └── web_assets/              # Offline frontend bundles (CodeMirror 6, KaTeX, Marked)
 ├── kicad_plugin/
 │   ├── metadata.json                # KiCad PCM v1 metadata

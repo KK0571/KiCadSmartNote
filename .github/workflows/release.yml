@@ -140,16 +140,46 @@ jobs:
     needs: [build-windows, build-linux, build-pypi]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
+      - name: Extract release notes for tag from CHANGELOG.md
+        id: notes
+        shell: python
+        run: |
+          import os, re
+          from pathlib import Path
+
+          tag = os.environ.get("GITHUB_REF_NAME", "").strip()
+          ver = tag.lstrip("vV")
+          changelog = Path("CHANGELOG.md")
+          out = Path("release-notes.md")
+          body = ""
+          if changelog.is_file() and ver:
+              text = changelog.read_text(encoding="utf-8")
+              pattern = rf"(?ms)^##\s+\[?v?{re.escape(ver)}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)"
+              m = re.search(pattern, text)
+              if m:
+                  body = m.group(1).strip()
+                  body = re.sub(r"(?m)^---\s*$", "", body).strip()
+          if body:
+              out.write_text(body + "\n", encoding="utf-8")
+              print(f"Extracted {len(body)} chars of release notes for {tag}")
+          else:
+              out.write_text("", encoding="utf-8")
+              print(f"No matching section for {tag} in CHANGELOG.md; falling back to auto-generated notes")
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*
+          body_path: release-notes.md
           generate_release_notes: true
 
   publish-pypi:

@@ -88,6 +88,8 @@ def run_doctor(*, kicad_version: str | None = None, plugin_dir: Path | None = No
             "    sudo apt install libegl1 libgl1 libxcb-cursor0 libnss3 "
             "libxkbcommon0 libdbus-1-3 libgbm1 libasound2t64"
         )
+        print("  Hint (Arch Linux):")
+        print("    sudo pacman -S pyside6 qt6-webengine")
 
     print("\n[2/4] Offline Web & Icon Assets")
     pkg_dir = Path(__file__).resolve().parent

@@ -131,9 +131,30 @@ class TestSchematicTitleDiscovery:
         )
         assert r_sub == sub_sch.resolve()
 
-        # Direct full path inside title
+        # Direct full path inside title (current OS path)
         r3 = resolve_schematic_from_kicad_title(f"{sch_file} - Schematic Editor")
         assert r3 == sch_file.resolve()
+
+    def test_extract_direct_schematic_path_supports_windows_and_posix(self) -> None:
+        from kicad_smartnote.kicad_bridge.coord_mapper import _extract_direct_schematic_path
+
+        assert (
+            _extract_direct_schematic_path(r"C:\Projects\Demo\rectifier.kicad_sch - Schematic Editor")
+            == r"C:\Projects\Demo\rectifier.kicad_sch"
+        )
+        assert (
+            _extract_direct_schematic_path(r"*D:\My Designs\amp.kicad_sch — 原理图编辑器")
+            == r"D:\My Designs\amp.kicad_sch"
+        )
+        assert (
+            _extract_direct_schematic_path("/tmp/pytest-chroot/demo/rectifier.kicad_sch - Schematic Editor")
+            == "/tmp/pytest-chroot/demo/rectifier.kicad_sch"
+        )
+        assert (
+            _extract_direct_schematic_path("*/home/user/my proj/power.kicad_sch — 原理图编辑器")
+            == "/home/user/my proj/power.kicad_sch"
+        )
+        assert _extract_direct_schematic_path("rectifier — Schematic Editor") is None
 
     def test_win64_sendinput_struct_size_is_40_bytes(self) -> None:
         if sys.platform != "win32":
@@ -231,10 +252,13 @@ class TestDockedMenuBarAndInstaller:
             assert meta["identifier"] == "com.kicad.smartnote"
             assert meta["versions"][0]["kicad_version"] == "9.0"
 
-            # Verify PCM icon PNG is valid (128x128 HiDPI icon in v0.4.3+)
+            # Verify PCM icon PNG (128x128) and toolbar icon PNG (32x32)
             icon_chunks = iter_png_chunks(zf.read("resources/icon.png"), verify_crc=True)
             ihdr = [d for t, d in icon_chunks if t == b"IHDR"][0]
             assert struct.unpack(">II", ihdr[:8]) == (128, 128)
+            tb_chunks = iter_png_chunks(zf.read("plugins/icon.png"), verify_crc=True)
+            tb_ihdr = [d for t, d in tb_chunks if t == b"IHDR"][0]
+            assert struct.unpack(">II", tb_ihdr[:8]) == (32, 32)
 
     def test_standalone_pcm_zip_packs_portable_bin_and_install_doc(self, tmp_path: Path) -> None:
         import zipfile
@@ -284,6 +308,7 @@ class TestUpdateAndPasteSync:
 
         monkeypatch.setattr(cb, "_send_ctrl_key", _fake_send)
         monkeypatch.setattr(cb, "HAS_WIN32_CLIPBOARD", True)
+        monkeypatch.setattr(cb.sys, "platform", "win32")
 
         class _FakeWin32Gui:
             title = "demo [demo] — 原理图编辑器"
@@ -577,6 +602,17 @@ class TestUpdateAndPasteSync:
         assert cli_main(["--doctor", "--plugin-dir", str(dest)]) == 0
         assert cli_main(["--uninstall-plugin", "--plugin-dir", str(dest)]) == 0
         assert not dest.exists()
+
+    def test_version_numbers_are_synchronized(self) -> None:
+        import tomllib
+        from kicad_smartnote import __version__
+
+        repo_root = Path(__file__).resolve().parent.parent
+        pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+        pcm_meta = json.loads((repo_root / "kicad_plugin" / "metadata.json").read_text(encoding="utf-8"))
+
+        assert pyproject["project"]["version"] == __version__
+        assert pcm_meta["versions"][0]["version"] == __version__
 
 
 

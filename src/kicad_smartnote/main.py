@@ -1766,20 +1766,22 @@ class SmartNoteCompanion(QObject):
         if self._watcher is not None:
             self._watcher.stop()
             self._watcher = None
-        if self._editor is not None:
+        if getattr(self, "_editor", None) is not None:
             self._editor.close()
             self._editor = None
-        if self._help_dialog is not None:
+        if getattr(self, "_help_dialog", None) is not None:
             self._help_dialog.close()
             self._help_dialog = None
-        if self._hotkey_dialog is not None:
+        if getattr(self, "_hotkey_dialog", None) is not None:
             self._hotkey_dialog.close()
             self._hotkey_dialog = None
-        self._renderer.close()
-        if self._tray is not None:
+        if getattr(self, "_renderer", None) is not None:
+            self._renderer.close()
+        if getattr(self, "_tray", None) is not None:
             self._tray.hide()
             self._tray = None
-        self._app.quit()
+        if getattr(self, "_app", None) is not None:
+            self._app.quit()
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 GITHUB_REPO_URL = "https://github.com/KK0571/KiCadSmartNote"
 GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases"

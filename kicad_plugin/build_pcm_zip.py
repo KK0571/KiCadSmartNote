@@ -1,15 +1,15 @@
 """Build a KiCad 9 PCM-compliant local `.zip` package for "Install from File...".
 
 Archive layout (strict KiCad 9 PCM v1 specification):
-    kicad-smartnote-0.1.0-pcm.zip
+    kicad-smartnote-<version>-pcm.zip
     ├── metadata.json
     ├── resources/
-    │   └── icon.png                 (64x64 RGBA PNG for PCM UI)
+    │   └── icon.png                 (128x128 RGBA PNG for PCM UI)
     └── plugins/
         ├── __init__.py
         ├── smartnote_action.py
-        ├── smartnote_runtime.json   (bound to this local Python venv & src/main.py)
-        └── icon.png                 (24x24 RGBA PNG for toolbar button)
+        ├── smartnote_runtime.json   (bound to this local Python venv & kicad_smartnote)
+        └── icon.png                 (32x32 RGBA PNG for toolbar button)
 
 Usage:
     uv run python kicad_plugin/build_pcm_zip.py

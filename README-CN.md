@@ -5,7 +5,7 @@
 <h1 align="center">KiCad SmartNote</h1>
 
 <p align="center">
-  <a href="README.md">English</a> | <strong>简体中文</strong>
+  <a href="README.md">English</a> | <strong>简体中文</strong> | <a href="CHANGELOG.md">更新日志 (Changelog)</a>
 </p>
 
 <p align="center">
@@ -16,6 +16,27 @@
 
 面向 **KiCad 9 / 10** 的参数化工程计算与富文本图注插件系统。  
 在原理图中直接编写 **Markdown + GFM 工程表格 + LaTeX 公式（KaTeX 离线渲染）+ 带物理量纲的元件参数实时计算**，将渲染结果与源码无损内嵌在 **4x（384 DPI）PNG 的 `tEXt` 元数据块**中——**零外部强制依赖、100% 离线运行、原生兼容 KiCad 保存 / 撤销 / Git 版本管理与 ERC 检查**。
+
+---
+
+## 目录
+
+- [效果预览](#效果预览)
+- [核心特性](#核心特性)
+- [快速开始](#快速开始)
+  - [方式一：直接使用独立 PCM 安装包（Windows & Linux，推荐普通用户）](#方式一直接使用独立-pcm-安装包windows--linux推荐普通用户)
+  - [方式二：通过 `pip` / `pipx` / `uv` 安装（Windows / Linux / macOS）](#方式二通过-pip--pipx--uv-安装windows--linux--macos)
+  - [方式三：源码运行（开发者）](#方式三源码运行开发者)
+- [原理图操作与快捷键](#原理图操作与快捷键)
+- [公式与模板语法速查](#公式与模板语法速查)
+- [开发、测试与打包](#开发测试与打包)
+  - [运行测试](#运行测试)
+  - [安装开发版 KiCad 插件](#安装开发版-kicad-插件)
+  - [构建 KiCad PCM 安装包](#构建-kicad-pcm-安装包)
+- [项目结构](#项目结构)
+- [日志与排障](#日志与排障)
+- [开发说明](#开发说明)
+- [License](#license)
 
 ---
 
@@ -90,6 +111,8 @@ kicad-smartnote --uninstall-plugin
 ```
 
 > **提示**：由于 Python 包安装规范不会在 `pip install` 阶段写入 KiCad 扩展目录，通过 `pip` 安装后**不会出现在 KiCad 插件管理器（PCM）的「已安装」列表中**。执行一次 `kicad-smartnote --install-plugin` 即可将图标注册到 KiCad 的 `scripting/plugins/` 目录（自动适配 Windows 重定向「我的文档」、Linux 原生与 Flatpak 及 macOS）；如果希望在 KiCad 插件管理器中统一管理，请使用**方式一（PCM `.zip` 安装包）**。
+>
+> **Arch Linux / 发行版打包提示**：在 Arch Linux 中 `qt6-webengine` 是 `pyside6` 的可选依赖，请确保同时安装（`sudo pacman -S pyside6 qt6-webengine`）。在无头 chroot / CI 环境直接运行 `pytest` 时，`tests/conftest.py` 会在无显示会话下自动启用 `QT_QPA_PLATFORM=offscreen`。
 
 ### 方式三：源码运行（开发者）
 
@@ -217,9 +240,12 @@ uv run python kicad_plugin/build_standalone_pcm.py
 
 ```text
 KiCadSmartNote/
-├── src/
-│   ├── main.py                      # 应用入口（吸附菜单条 / 托盘 / 快捷键 / CLI / IPC）
+├── src/kicad_smartnote/
+│   ├── __main__.py                  # `python -m kicad_smartnote` 模块入口
+│   ├── cli.py                       # 纯标准库 CLI（`--doctor` / `--install-plugin` 等）
+│   ├── main.py                      # 伴侣主程序（吸附菜单条 / 托盘 / 快捷键 / CLI / IPC）
 │   ├── i18n.py                      # 中英文双语国际化模块（默认跟随系统语言）
+│   ├── hotkeys.py                   # 可自定义全局快捷键持久化与解析
 │   ├── engine/
 │   │   ├── unit_lexer.py            # 电子工程数值词法分析与单位归一化
 │   │   └── evaluator.py             # 基于 Pint 的安全 AST 表达式求值与过滤器管道
@@ -228,12 +254,15 @@ KiCadSmartNote/
 │   │   ├── clipboard_bridge.py      # Windows 剪贴板 S-Expression 实时读写与粘贴桥接
 │   │   ├── coord_mapper.py          # KiCad 窗口识别、标题解析与图纸自动绑定
 │   │   ├── file_watcher.py          # watchdog 保存监听与增量重算调度
-│   │   └── markdown_sync.py         # <project>/smartnotes/*.md 双向同步
+│   │   ├── markdown_sync.py         # <project>/smartnotes/*.md 双向同步
+│   │   └── plugin_installer.py      # 跨平台 KiCad ActionPlugin 注册器
 │   └── ui/
 │       ├── card_renderer.py         # QtWebEngine 4x (384 DPI) 离线高清卡片渲染器
 │       ├── floating_editor.py       # 可拖动/缩放的无边框悬浮编辑器
-│       ├── docked_menubar.py        # KiCad 原理图顶部吸附菜单条与底纹菜单
-│       ├── help_dialog.py           # 常用公式模板选择器与 Markdown/LaTeX/表达式语法速查
+│       ├── docked_menubar.py        # KiCad 原理图顶部吸附菜单条与品牌 Logo
+│       ├── help_dialog.py           # 公式模板、语法速查与版本检查/关于窗口
+│       ├── hotkey_dialog.py         # 全局快捷键设置对话框
+│       ├── assets/                  # 内置品牌 Logo 与预渲染 PNG 图标
 │       └── web_assets/              # 离线前端资源（CodeMirror 6 / KaTeX / Marked）
 ├── kicad_plugin/
 │   ├── metadata.json                # KiCad PCM v1 插件元数据

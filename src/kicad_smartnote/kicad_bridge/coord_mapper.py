@@ -251,6 +251,14 @@ def is_point_in_kicad_canvas(screen_x: int, screen_y: int) -> WindowRect | None:
     return None
 
 
+def _extract_direct_schematic_path(title: str) -> str | None:
+    """Extract an embedded absolute `.kicad_sch` path (Windows or POSIX) from a window title."""
+    if not title:
+        return None
+    direct = re.search(r"((?:[A-Za-z]:[\\/]|/)[^*?\"<>|]+?\.kicad_sch)", title)
+    return direct.group(1) if direct else None
+
+
 def resolve_schematic_from_kicad_title(
     title: str,
     *,
@@ -260,10 +268,10 @@ def resolve_schematic_from_kicad_title(
     if not title:
         return None
 
-    # 1. Direct full path inside title (some KiCad builds display full path)
-    direct = re.search(r"([A-Za-z]:\\[^*?\"<>|]+?\.kicad_sch)", title)
-    if direct:
-        p = Path(direct.group(1))
+    # 1. Direct full path inside title (some KiCad builds display full Windows or POSIX path)
+    direct_path = _extract_direct_schematic_path(title)
+    if direct_path:
+        p = Path(direct_path)
         if p.is_file():
             return p.resolve()
 
