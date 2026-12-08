@@ -26,7 +26,8 @@ Write **Markdown, GFM engineering tables, LaTeX math (offline KaTeX), and live d
 - [Quick Start](#quick-start)
   - [Option 1: Standalone PCM Installer (Windows & Linux, Recommended)](#option-1-standalone-pcm-installer-windows--linux-recommended)
   - [Option 2: Install via `pip` / `pipx` / `uv` (Windows / Linux / macOS)](#option-2-install-via-pip--pipx--uv-windows--linux--macos)
-  - [Option 3: Run from Source (Developers)](#option-3-run-from-source-developers)
+  - [Option 3: Install via AUR (Arch Linux)](#option-3-install-via-aur-arch-linux)
+  - [Option 4: Run from Source (Developers)](#option-4-run-from-source-developers)
 - [Schematic Controls & Hotkeys](#schematic-controls--hotkeys)
 - [Formula & Template Syntax Reference](#formula--template-syntax-reference)
 - [Development, Testing & Packaging](#development-testing--packaging)
@@ -111,10 +112,22 @@ kicad-smartnote --uninstall-plugin
 ```
 
 > **Note on `pip` installation**: Standard Python packages do not modify KiCad's Plugin and Content Manager (PCM) database during install, so a `pip`-installed `kicad-smartnote` will **not** appear under KiCad PCM's **Installed** tab. Run `kicad-smartnote --install-plugin` once to register the toolbar icon in KiCad's `scripting/plugins/` directory (supports Windows redirected Documents, Linux XDG + Flatpak, and macOS). If you want it managed inside KiCad PCM, use **Option 1** (`.zip` installer).
->
+
+### Option 3: Install via AUR (Arch Linux)
+
+Maintained on the Arch User Repository as [`python-kicadsmartnote`](https://aur.archlinux.org/packages/python-kicadsmartnote) (thanks to [taotieren](https://aur.archlinux.org/account/taotieren)):
+
+```bash
+# Install using yay (or paru)
+yay -Syu python-kicadsmartnote
+
+# Register the toolbar launcher icon into KiCad's scripting/plugins directory
+kicad-smartnote --install-plugin
+```
+
 > **Arch Linux / distro packaging note**: On Arch Linux, `pyside6` treats Qt WebEngine as an optional dependency—ensure `qt6-webengine` is installed (`sudo pacman -S pyside6 qt6-webengine`). In headless chroot/CI test environments, `tests/conftest.py` automatically enables `QT_QPA_PLATFORM=offscreen` when no display is present.
 
-### Option 3: Run from Source (Developers)
+### Option 4: Run from Source (Developers)
 
 #### 1. Requirements
 - **OS**: Windows 10 / 11 (64-bit) or Linux (x86_64)

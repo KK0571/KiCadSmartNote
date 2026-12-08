@@ -26,7 +26,8 @@
 - [快速开始](#快速开始)
   - [方式一：直接使用独立 PCM 安装包（Windows & Linux，推荐普通用户）](#方式一直接使用独立-pcm-安装包windows--linux推荐普通用户)
   - [方式二：通过 `pip` / `pipx` / `uv` 安装（Windows / Linux / macOS）](#方式二通过-pip--pipx--uv-安装windows--linux--macos)
-  - [方式三：源码运行（开发者）](#方式三源码运行开发者)
+  - [方式三：通过 AUR 安装（Arch Linux）](#方式三通过-aur-安装arch-linux)
+  - [方式四：源码运行（开发者）](#方式四源码运行开发者)
 - [原理图操作与快捷键](#原理图操作与快捷键)
 - [公式与模板语法速查](#公式与模板语法速查)
 - [开发、测试与打包](#开发测试与打包)
@@ -111,10 +112,22 @@ kicad-smartnote --uninstall-plugin
 ```
 
 > **提示**：由于 Python 包安装规范不会在 `pip install` 阶段写入 KiCad 扩展目录，通过 `pip` 安装后**不会出现在 KiCad 插件管理器（PCM）的「已安装」列表中**。执行一次 `kicad-smartnote --install-plugin` 即可将图标注册到 KiCad 的 `scripting/plugins/` 目录（自动适配 Windows 重定向「我的文档」、Linux 原生与 Flatpak 及 macOS）；如果希望在 KiCad 插件管理器中统一管理，请使用**方式一（PCM `.zip` 安装包）**。
->
+
+### 方式三：通过 AUR 安装（Arch Linux）
+
+已由社区维护者（感谢 [taotieren](https://aur.archlinux.org/account/taotieren)）打包提交至 Arch User Repository，包名为 [`python-kicadsmartnote`](https://aur.archlinux.org/packages/python-kicadsmartnote)：
+
+```bash
+# 使用 yay（或 paru）直接安装
+yay -Syu python-kicadsmartnote
+
+# 一键将工具栏图标注册到 KiCad 的 scripting/plugins 目录
+kicad-smartnote --install-plugin
+```
+
 > **Arch Linux / 发行版打包提示**：在 Arch Linux 中 `qt6-webengine` 是 `pyside6` 的可选依赖，请确保同时安装（`sudo pacman -S pyside6 qt6-webengine`）。在无头 chroot / CI 环境直接运行 `pytest` 时，`tests/conftest.py` 会在无显示会话下自动启用 `QT_QPA_PLATFORM=offscreen`。
 
-### 方式三：源码运行（开发者）
+### 方式四：源码运行（开发者）
 
 #### 1. 环境要求
 - **操作系统**：Windows 10 / 11（64 位）或 Linux（x86_64）
